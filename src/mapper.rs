@@ -1,3 +1,5 @@
+use serde::{Deserialize, Serialize};
+
 use crate::color::Rgb;
 
 /// Default fallback rev limiter used only when the simulator does not report `maxRpm`.
@@ -5,9 +7,9 @@ pub const DEFAULT_FALLBACK_MAX_RPM: u32 = 7_000;
 
 /// A single percentage-based RPM zone.
 ///
-/// `min_percent` is expressed as a fraction of the car's rev limiter (`0.0..=1.0+`),
+/// `min_ratio` is expressed as a fraction of the car's rev limiter (`0.0..=1.0+`),
 /// e.g. `0.85` means 85% of `max_rpm`.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RpmZone {
     pub label: String,
     pub min_ratio: f32,
@@ -36,18 +38,26 @@ pub struct MappedRpm {
 
 /// Maps engine RPM dynamically relative to the active car's rev limiter.
 ///
-/// The default zones preserve the visual progression of the original script
-/// (green -> yellow-green -> lime -> yellow -> red -> purple limiter) while
-/// scaling automatically to any car's `max_rpm`.
-#[derive(Debug, Clone)]
+/// Supports both discrete zones (classic shift-light steps) and optional smooth
+/// RGB interpolation between adjacent zones (well suited for ESP32/WLED UDP).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct RpmMapper {
     zones: Vec<RpmZone>,
     fallback_max_rpm: u32,
     max_rpm_override: Option<u32>,
+    /// When enabled, smoothly interpolates colors between zones up to the final
+    /// zone (keeping the top limiter zone crisp so hitting the rev limiter stands out).
+    smooth_gradient: bool,
 }
 
 impl RpmMapper {
-    pub fn new(zones: Vec<RpmZone>, fallback_max_rpm: u32, max_rpm_override: Option<u32>) -> Self {
+    pub fn new(
+        zones: Vec<RpmZone>,
+        fallback_max_rpm: u32,
+        max_rpm_override: Option<u32>,
+        smooth_gradient: bool,
+    ) -> Self {
         let mut sorted = if zones.is_empty() {
             Self::default_zones()
         } else {
@@ -59,6 +69,7 @@ impl RpmMapper {
             zones: sorted,
             fallback_max_rpm: fallback_max_rpm.max(1),
             max_rpm_override: max_rpm_override.filter(|&v| v > 0),
+            smooth_gradient,
         }
     }
 
@@ -86,6 +97,20 @@ impl RpmMapper {
         self.max_rpm_override
     }
 
+    pub fn smooth_gradient(&self) -> bool {
+        self.smooth_gradient
+    }
+
+    /// Ensures internal invariants (non-empty sorted zones, non-zero fallback) after deserialization.
+    pub fn normalized(self) -> Self {
+        Self::new(
+            self.zones,
+            self.fallback_max_rpm,
+            self.max_rpm_override,
+            self.smooth_gradient,
+        )
+    }
+
     /// Resolves the active rev limiter and maps `rpm` to its corresponding color zone.
     pub fn map_rpm(&self, rpm: u32, reported_max_rpm: Option<u32>) -> MappedRpm {
         let effective_max_rpm = self
@@ -105,10 +130,19 @@ impl RpmMapper {
         }
 
         let zone = &self.zones[active_idx];
+        let color = if self.smooth_gradient && active_idx + 2 < self.zones.len() {
+            let next = &self.zones[active_idx + 1];
+            let span = (next.min_ratio - zone.min_ratio).max(f32::EPSILON);
+            let t = ((rpm_ratio - zone.min_ratio) / span).clamp(0.0, 1.0);
+            zone.color.lerp(next.color, t)
+        } else {
+            zone.color
+        };
+
         MappedRpm {
             zone_index: active_idx,
             zone_label: zone.label.clone(),
-            color: zone.color,
+            color,
             rpm_ratio,
             effective_max_rpm,
         }
@@ -117,7 +151,7 @@ impl RpmMapper {
 
 impl Default for RpmMapper {
     fn default() -> Self {
-        Self::new(Self::default_zones(), DEFAULT_FALLBACK_MAX_RPM, None)
+        Self::new(Self::default_zones(), DEFAULT_FALLBACK_MAX_RPM, None, false)
     }
 }
 
@@ -131,22 +165,22 @@ mod tests {
 
         // Low-revving street car (6,000 RPM limiter)
         assert_eq!(mapper.map_rpm(4_500, Some(6_000)).color, Rgb::GREEN);
-        assert_eq!(mapper.map_rpm(5_100, Some(6_000)).color, Rgb::YELLOW_GREEN); // 85%
-        assert_eq!(mapper.map_rpm(5_700, Some(6_000)).color, Rgb::RED); // 95%
-        assert_eq!(mapper.map_rpm(5_950, Some(6_000)).color, Rgb::PURPLE); // >99%
+        assert_eq!(mapper.map_rpm(5_100, Some(6_000)).color, Rgb::YELLOW_GREEN);
+        assert_eq!(mapper.map_rpm(5_700, Some(6_000)).color, Rgb::RED);
+        assert_eq!(mapper.map_rpm(5_950, Some(6_000)).color, Rgb::PURPLE);
 
         // High-revving GT3 / F1 car (12,000 RPM limiter)
-        assert_eq!(mapper.map_rpm(9_500, Some(12_000)).color, Rgb::GREEN); // 79%
-        assert_eq!(mapper.map_rpm(10_200, Some(12_000)).color, Rgb::YELLOW_GREEN); // 85%
-        assert_eq!(mapper.map_rpm(10_800, Some(12_000)).color, Rgb::LIME_YELLOW); // 90%
-        assert_eq!(mapper.map_rpm(11_040, Some(12_000)).color, Rgb::YELLOW); // 92%
-        assert_eq!(mapper.map_rpm(11_400, Some(12_000)).color, Rgb::RED); // 95%
-        assert_eq!(mapper.map_rpm(11_900, Some(12_000)).color, Rgb::PURPLE); // 99.1%
+        assert_eq!(mapper.map_rpm(9_500, Some(12_000)).color, Rgb::GREEN);
+        assert_eq!(mapper.map_rpm(10_200, Some(12_000)).color, Rgb::YELLOW_GREEN);
+        assert_eq!(mapper.map_rpm(10_800, Some(12_000)).color, Rgb::LIME_YELLOW);
+        assert_eq!(mapper.map_rpm(11_040, Some(12_000)).color, Rgb::YELLOW);
+        assert_eq!(mapper.map_rpm(11_400, Some(12_000)).color, Rgb::RED);
+        assert_eq!(mapper.map_rpm(11_900, Some(12_000)).color, Rgb::PURPLE);
     }
 
     #[test]
     fn uses_fallback_when_simulator_reports_no_max_rpm() {
-        let mapper = RpmMapper::new(RpmMapper::default_zones(), 7_000, None);
+        let mapper = RpmMapper::new(RpmMapper::default_zones(), 7_000, None, false);
         let mapped = mapper.map_rpm(6_950, None);
         assert_eq!(mapped.effective_max_rpm, 7_000);
         assert_eq!(mapped.color, Rgb::PURPLE);
@@ -154,9 +188,26 @@ mod tests {
 
     #[test]
     fn respects_manual_max_rpm_override() {
-        let mapper = RpmMapper::new(RpmMapper::default_zones(), 7_000, Some(8_000));
+        let mapper = RpmMapper::new(RpmMapper::default_zones(), 7_000, Some(8_000), false);
         let mapped = mapper.map_rpm(7_600, Some(9_500));
         assert_eq!(mapped.effective_max_rpm, 8_000);
-        assert_eq!(mapped.color, Rgb::RED); // 7600 / 8000 = 95%
+        assert_eq!(mapped.color, Rgb::RED);
+    }
+
+    #[test]
+    fn smooth_gradient_interpolates_intermediate_zones_but_keeps_limiter_crisp() {
+        let zones = vec![
+            RpmZone::new("low", 0.0, Rgb::GREEN),
+            RpmZone::new("high", 0.8, Rgb::RED),
+            RpmZone::new("limiter", 0.98, Rgb::PURPLE),
+        ];
+        let mapper = RpmMapper::new(zones, 10_000, None, true);
+
+        // Midpoint between 0.0 (GREEN) and 0.8 (RED) -> 0.4 => ~Rgb(128, 128, 0)
+        assert_eq!(mapper.map_rpm(4_000, Some(10_000)).color, Rgb::new(128, 128, 0));
+        // Redline zone (before limiter) stays crisp RED instead of fading into PURPLE
+        assert_eq!(mapper.map_rpm(9_000, Some(10_000)).color, Rgb::RED);
+        // Limiter zone is crisp PURPLE
+        assert_eq!(mapper.map_rpm(9_900, Some(10_000)).color, Rgb::PURPLE);
     }
 }

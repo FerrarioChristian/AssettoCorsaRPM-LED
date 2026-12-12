@@ -6,7 +6,10 @@ description = "Monitor Assetto Corsa engine RPM via shared memory and drive LED 
 license = "MIT"
 
 [dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 thiserror = "2"
+ureq = { version = "3", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = [
