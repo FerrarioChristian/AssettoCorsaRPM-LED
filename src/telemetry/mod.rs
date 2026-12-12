@@ -8,11 +8,15 @@ use crate::error::TelemetryError;
 pub struct TelemetrySample {
     pub packet_id: i32,
     pub rpm: u32,
+    /// Dynamic or car-specific rev limiter reported by the simulator, if available.
+    pub max_rpm: Option<u32>,
     pub gear: i32,
     pub speed_kmh: f32,
     pub throttle: f32,
     pub brake: f32,
     pub pit_limiter_on: bool,
+    pub car_model: Option<String>,
+    pub track: Option<String>,
 }
 
 /// Source of live engine telemetry.

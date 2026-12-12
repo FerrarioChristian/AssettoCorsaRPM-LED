@@ -1,5 +1,6 @@
 use std::env;
 use std::process;
+use std::time::Duration;
 
 use ac_rpm_led::engine::{RpmLedEngine, DEFAULT_POLL_INTERVAL};
 use ac_rpm_led::led::console::ConsoleLedProvider;
@@ -14,7 +15,7 @@ fn main() {
     let telemetry: Box<dyn TelemetryProvider> = if simulate {
         Box::new(SimulatedTelemetry::default())
     } else {
-        match AssettoCorsaTelemetry::connect() {
+        match AssettoCorsaTelemetry::connect_or_wait(Duration::from_secs(1)) {
             Ok(ac) => Box::new(ac),
             Err(err) => {
                 eprintln!("Error: {err}");
@@ -27,7 +28,7 @@ fn main() {
     let mut engine = RpmLedEngine::new(
         telemetry,
         led,
-        RpmMapper::legacy_default(),
+        RpmMapper::default(),
         DEFAULT_POLL_INTERVAL,
     );
 
