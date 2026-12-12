@@ -1,0 +1,76 @@
+# AssettoCorsaRPM-LED configuration file
+# Copy to `config.toml` (or run `ac-rpm-led --init-config`) and edit to match your setup.
+
+[telemetry]
+# "assetto_corsa" (Windows shared memory) or "simulated" (demo/testing on any OS)
+source = "assetto_corsa"
+# Polling interval in milliseconds (20 ms = 50 Hz)
+poll_interval_ms = 20
+# How often to check if Assetto Corsa has started yet
+wait_for_game_ms = 1000
+# Settings used only when source = "simulated"
+sim_car_model = "ks_ferrari_488_gt3"
+sim_min_rpm = 2500
+sim_max_rpm = 8200
+sim_step_rpm = 80
+
+[led]
+# Supported providers: "wled", "console"
+provider = "wled"
+# IP address or mDNS hostname of your ESP32 running WLED
+host = "192.168.1.50"
+# "udp" (WLED UDP Realtime DRGB/DNRGB, port 21324, ultra-low latency)
+# or "http" (WLED JSON API POST /json/state, port 80)
+transport = "udp"
+# Number of LEDs in your strip (used in UDP mode)
+led_count = 60
+# Target segment index (used in HTTP mode)
+segment_id = 0
+# Brightness from 0 to 255
+brightness = 255
+# Transition time in tenths of a second for HTTP mode (0 = instant)
+transition_ds = 0
+# Seconds before WLED exits UDP realtime mode if no packets arrive (1..255)
+udp_timeout_secs = 2
+# Timeout for HTTP JSON API requests in milliseconds
+http_timeout_ms = 500
+
+[rpm]
+# Used only if the game does not report a car rev limiter
+fallback_max_rpm = 7000
+# Uncomment to force a fixed rev limiter instead of reading it from Assetto Corsa
+# max_rpm_override = 8000
+# Set to true to smoothly interpolate colors between zones (great with WLED UDP!)
+smooth_gradient = false
+
+# Percentage-based RPM zones (min_ratio = rpm / max_rpm).
+# Zones are automatically sorted by min_ratio.
+[[rpm.zones]]
+label = "cruising"
+min_ratio = 0.0
+color = { r = 0, g = 255, b = 0 }
+
+[[rpm.zones]]
+label = "early-shift"
+min_ratio = 0.85
+color = { r = 140, g = 255, b = 0 }
+
+[[rpm.zones]]
+label = "mid-shift"
+min_ratio = 0.90
+color = { r = 200, g = 255, b = 0 }
+
+[[rpm.zones]]
+label = "late-shift"
+min_ratio = 0.92
+color = { r = 255, g = 255, b = 0 }
+
+[[rpm.zones]]
+label = "redline"
+min_ratio = 0.95
+color = { r = 255, g = 0, b = 0 }
+
+[[rpm.zones]]
+label = "limiter"
+min_ratio = 0.99
+color = { r = 128, g = 0, b = 128 }

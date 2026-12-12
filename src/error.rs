@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -25,10 +27,36 @@ pub enum LedError {
 }
 
 #[derive(Debug, Error)]
+pub enum ConfigError {
+    #[error("failed to read config file '{path}': {source}")]
+    Read {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+
+    #[error("failed to write config file '{path}': {source}")]
+    Write {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+
+    #[error("failed to parse TOML config: {0}")]
+    Parse(#[from] toml::de::Error),
+
+    #[error("failed to serialize TOML config: {0}")]
+    Serialize(#[from] toml::ser::Error),
+}
+
+#[derive(Debug, Error)]
 pub enum AppError {
     #[error(transparent)]
     Telemetry(#[from] TelemetryError),
 
     #[error(transparent)]
     Led(#[from] LedError),
+
+    #[error(transparent)]
+    Config(#[from] ConfigError),
 }
