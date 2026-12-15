@@ -8,41 +8,21 @@ use crate::error::ConfigError;
 use crate::led::LedConfig;
 use crate::mapper::RpmMapper;
 
-/// Telemetry input backend.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum TelemetrySource {
-    #[default]
-    AssettoCorsa,
-    Simulated,
-}
-
-/// Telemetry polling and simulator configuration.
+/// Minimal telemetry settings stored in `config.toml`.
+///
+/// Car model, track, and rev limiter are detected automatically from Assetto Corsa's
+/// shared memory (`acpmf_static` + `acpmf_physics`), so users never need to configure them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TelemetryConfig {
-    pub source: TelemetrySource,
     /// Polling period in milliseconds (default: 20 ms = 50 Hz).
     pub poll_interval_ms: u64,
-    /// Retry interval in milliseconds while waiting for Assetto Corsa to open.
-    pub wait_for_game_ms: u64,
-    /// Simulated car name when `source = "simulated"`.
-    pub sim_car_model: String,
-    pub sim_min_rpm: u32,
-    pub sim_max_rpm: u32,
-    pub sim_step_rpm: u32,
 }
 
 impl Default for TelemetryConfig {
     fn default() -> Self {
         Self {
-            source: TelemetrySource::AssettoCorsa,
             poll_interval_ms: 20,
-            wait_for_game_ms: 1_000,
-            sim_car_model: "ks_ferrari_488_gt3".to_string(),
-            sim_min_rpm: 2_500,
-            sim_max_rpm: 8_200,
-            sim_step_rpm: 80,
         }
     }
 }
@@ -51,16 +31,12 @@ impl TelemetryConfig {
     pub fn poll_interval(&self) -> Duration {
         Duration::from_millis(self.poll_interval_ms.max(1))
     }
-
-    pub fn wait_for_game_interval(&self) -> Duration {
-        Duration::from_millis(self.wait_for_game_ms.max(100))
-    }
 }
 
 /// Top-level application configuration.
 ///
-/// Designed to be edited manually in `config.toml` today and bound directly
-/// to a future desktop GUI (e.g. `egui` / `iced` / `tauri`) without changing core logic.
+/// Keeps only user-facing settings (LED controller IP/mode/brightness and RPM zones/colors),
+/// while car & rev-limiter data are detected automatically from Assetto Corsa.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct AppConfig {
@@ -108,6 +84,7 @@ mod tests {
     use super::*;
     use crate::color::Rgb;
     use crate::led::wled::{WledConfig, WledTransport};
+    use crate::mapper::DEFAULT_HYSTERESIS_RATIO;
 
     #[test]
     fn round_trips_default_config_through_toml() {
@@ -138,6 +115,7 @@ mod tests {
             })
         );
         assert_eq!(cfg.rpm.zones().len(), 6);
+        assert!((cfg.rpm.hysteresis_ratio() - DEFAULT_HYSTERESIS_RATIO).abs() < f32::EPSILON);
         assert_eq!(cfg.rpm.zones().last().unwrap().color, Rgb::PURPLE);
     }
 }

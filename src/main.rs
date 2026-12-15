@@ -4,8 +4,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use clap::{Parser, ValueEnum};
 
-use ac_rpm_led::config::{AppConfig, TelemetrySource};
-use ac_rpm_led::engine::RpmLedEngine;
+use ac_rpm_led::config::AppConfig;
+use ac_rpm_led::engine::{print_cli_tick, RpmLedEngine};
 use ac_rpm_led::led::wled::{WledConfig, WledTransport};
 use ac_rpm_led::led::{build_provider, LedConfig};
 use ac_rpm_led::mapper::RpmMapper;
@@ -70,6 +70,10 @@ struct Cli {
     #[arg(long)]
     smooth: bool,
 
+    /// Downward hysteresis margin as a percentage of max RPM (e.g. `1.5` = 1.5%).
+    #[arg(long, value_name = "PERCENT")]
+    hysteresis: Option<f32>,
+
     /// Override the car's dynamic rev limiter with a fixed RPM value.
     #[arg(long, value_name = "RPM")]
     max_rpm: Option<u32>,
@@ -108,10 +112,6 @@ fn load_config(cli: &Cli) -> AppConfig {
 }
 
 fn apply_cli_overrides(cfg: &mut AppConfig, cli: &Cli) {
-    if cli.simulate {
-        cfg.telemetry.source = TelemetrySource::Simulated;
-    }
-
     if let Some(poll_ms) = cli.poll_ms {
         cfg.telemetry.poll_interval_ms = poll_ms;
     }
@@ -142,33 +142,16 @@ fn apply_cli_overrides(cfg: &mut AppConfig, cli: &Cli) {
         cfg.led = LedConfig::Wled(wled);
     }
 
-    if cli.smooth || cli.max_rpm.is_some() {
-        cfg.rpm = RpmMapper::new(
+    if cli.smooth || cli.max_rpm.is_some() || cli.hysteresis.is_some() {
+        cfg.rpm = RpmMapper::with_hysteresis(
             cfg.rpm.zones().to_vec(),
             cfg.rpm.fallback_max_rpm(),
             cli.max_rpm.or_else(|| cfg.rpm.max_rpm_override()),
             cli.smooth || cfg.rpm.smooth_gradient(),
+            cli.hysteresis
+                .map(|pct| pct / 100.0)
+                .unwrap_or_else(|| cfg.rpm.hysteresis_ratio()),
         );
-    }
-}
-
-fn build_telemetry(cfg: &AppConfig) -> Box<dyn TelemetryProvider> {
-    match cfg.telemetry.source {
-        TelemetrySource::Simulated => Box::new(SimulatedTelemetry::new(
-            cfg.telemetry.sim_car_model.clone(),
-            cfg.telemetry.sim_min_rpm,
-            cfg.telemetry.sim_max_rpm,
-            cfg.telemetry.sim_step_rpm,
-        )),
-        TelemetrySource::AssettoCorsa => {
-            match AssettoCorsaTelemetry::connect_or_wait(cfg.telemetry.wait_for_game_interval()) {
-                Ok(ac) => Box::new(ac),
-                Err(err) => {
-                    eprintln!("Error: {err}");
-                    process::exit(1);
-                }
-            }
-        }
     }
 }
 
@@ -188,7 +171,12 @@ fn main() {
     let mut cfg = load_config(&cli);
     apply_cli_overrides(&mut cfg, &cli);
 
-    let telemetry = build_telemetry(&cfg);
+    let telemetry: Box<dyn TelemetryProvider> = if cli.simulate {
+        Box::new(SimulatedTelemetry::default())
+    } else {
+        Box::new(AssettoCorsaTelemetry::new())
+    };
+
     let led = match build_provider(&cfg.led) {
         Ok(provider) => provider,
         Err(err) => {
@@ -207,24 +195,8 @@ fn main() {
     if let Some(limit) = cli.max_ticks {
         let stop = AtomicBool::new(false);
         let mut count = 0u64;
-        if let Err(err) = engine.run_until(&stop, |report| {
-            if report.car_changed {
-                let car = report.sample.car_model.as_deref().unwrap_or("unknown");
-                println!(
-                    "Car active: {} (rev limiter: {} RPM)",
-                    car, report.mapped.effective_max_rpm
-                );
-            }
-            if report.color_changed {
-                println!(
-                    "RPM: {:>5}/{} ({:>5.1}%, {:<11}) -> {}",
-                    report.sample.rpm,
-                    report.mapped.effective_max_rpm,
-                    report.mapped.rpm_ratio * 100.0,
-                    report.mapped.zone_label,
-                    report.mapped.color
-                );
-            }
+        if let Err(err) = engine.run_until(&stop, |tick| {
+            print_cli_tick(tick);
             count += 1;
             if count >= limit {
                 stop.store(true, Ordering::Relaxed);

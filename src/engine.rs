@@ -5,17 +5,19 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 
 use crate::color::Rgb;
-use crate::error::AppError;
+use crate::error::{AppError, TelemetryError};
 use crate::led::LedProvider;
 use crate::mapper::{MappedRpm, RpmMapper};
-use crate::telemetry::{TelemetryProvider, TelemetrySample};
+use crate::telemetry::{GameStatus, TelemetryProvider, TelemetrySample};
 
 /// Default polling interval matching the original `time.sleep(0.02)` loop.
 pub const DEFAULT_POLL_INTERVAL: Duration = Duration::from_millis(20);
 
-/// Lightweight snapshot of the engine state, suitable for rendering in a live CLI or future GUI.
+/// Lightweight snapshot of the engine state, suitable for rendering in a live CLI or desktop GUI.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct EngineSnapshot {
+    pub connected: bool,
+    pub game_status: GameStatus,
     pub rpm: u32,
     pub effective_max_rpm: u32,
     pub rpm_ratio: f32,
@@ -28,7 +30,26 @@ pub struct EngineSnapshot {
     pub active_color: Rgb,
 }
 
-/// Result of a single telemetry-to-LED tick.
+impl EngineSnapshot {
+    pub fn waiting() -> Self {
+        Self {
+            connected: false,
+            game_status: GameStatus::Off,
+            rpm: 0,
+            effective_max_rpm: 0,
+            rpm_ratio: 0.0,
+            gear: 0,
+            speed_kmh: 0.0,
+            pit_limiter_on: false,
+            car_model: None,
+            track: None,
+            zone_label: "waiting".to_string(),
+            active_color: Rgb::OFF,
+        }
+    }
+}
+
+/// Result of a single telemetry-to-LED tick when connected to a game or simulator.
 #[derive(Debug, Clone)]
 pub struct TickReport {
     pub sample: TelemetrySample,
@@ -41,6 +62,8 @@ pub struct TickReport {
 impl TickReport {
     pub fn snapshot(&self) -> EngineSnapshot {
         EngineSnapshot {
+            connected: true,
+            game_status: self.sample.status,
             rpm: self.sample.rpm,
             effective_max_rpm: self.mapped.effective_max_rpm,
             rpm_ratio: self.mapped.rpm_ratio,
@@ -55,6 +78,28 @@ impl TickReport {
     }
 }
 
+/// Outcome of a single engine tick.
+#[derive(Debug, Clone)]
+pub enum EngineTick {
+    /// Telemetry source is not available yet (e.g. Assetto Corsa has not been launched yet
+    /// or the user exited back to Content Manager). The engine keeps polling automatically.
+    WaitingForGame {
+        /// `true` on the first waiting tick after startup or right after a disconnect.
+        just_disconnected: bool,
+    },
+    /// Telemetry sample was read and processed.
+    Sample(TickReport),
+}
+
+impl EngineTick {
+    pub fn snapshot(&self) -> EngineSnapshot {
+        match self {
+            Self::WaitingForGame { .. } => EngineSnapshot::waiting(),
+            Self::Sample(report) => report.snapshot(),
+        }
+    }
+}
+
 /// Core orchestrator reading telemetry, resolving the RPM color, deduplicating LED updates,
 /// and honoring provider keepalive intervals (e.g. for WLED UDP realtime).
 pub struct RpmLedEngine<T, L> {
@@ -62,6 +107,8 @@ pub struct RpmLedEngine<T, L> {
     led: L,
     mapper: RpmMapper,
     poll_interval: Duration,
+    connected: bool,
+    announced_waiting: bool,
     last_zone_index: Option<usize>,
     last_color: Option<Rgb>,
     last_sent_at: Option<Instant>,
@@ -79,6 +126,8 @@ where
             led,
             mapper,
             poll_interval,
+            connected: false,
+            announced_waiting: false,
             last_zone_index: None,
             last_color: None,
             last_sent_at: None,
@@ -90,7 +139,7 @@ where
         &self.mapper
     }
 
-    /// Replaces the RPM mapper at runtime (for example, when settings change in a future GUI).
+    /// Replaces the RPM mapper at runtime (for example, when settings change in the GUI).
     /// Resets the cached color so the next tick immediately reflects the updated mapping.
     pub fn set_mapper(&mut self, mapper: RpmMapper) {
         self.mapper = mapper.normalized();
@@ -102,14 +151,35 @@ where
         self.poll_interval = poll_interval.max(Duration::from_millis(1));
     }
 
+    pub fn led_mut(&mut self) -> &mut L {
+        &mut self.led
+    }
+
     /// Executes a single read -> map -> conditional LED update cycle at the current time.
-    pub fn tick(&mut self) -> Result<TickReport, AppError> {
+    pub fn tick(&mut self) -> Result<EngineTick, AppError> {
         self.tick_at(Instant::now())
     }
 
     /// Executes a single tick using an explicit timestamp (useful for deterministic tests).
-    pub fn tick_at(&mut self, now: Instant) -> Result<TickReport, AppError> {
-        let sample = self.telemetry.read_sample()?;
+    pub fn tick_at(&mut self, now: Instant) -> Result<EngineTick, AppError> {
+        let sample = match self.telemetry.read_sample() {
+            Ok(sample) => sample,
+            Err(TelemetryError::NotAvailable { .. }) => {
+                let just_disconnected = self.connected || !self.announced_waiting;
+                self.connected = false;
+                self.announced_waiting = true;
+                self.last_zone_index = None;
+                self.last_color = None;
+                self.last_sent_at = None;
+                self.last_car = None;
+                return Ok(EngineTick::WaitingForGame { just_disconnected });
+            }
+            Err(err) => return Err(AppError::Telemetry(err)),
+        };
+
+        self.connected = true;
+        self.announced_waiting = false;
+
         let effective_max = self
             .mapper
             .max_rpm_override()
@@ -143,26 +213,24 @@ where
             false
         };
 
-        Ok(TickReport {
+        Ok(EngineTick::Sample(TickReport {
             sample,
             mapped,
             color_changed,
             led_sent,
             car_changed,
-        })
+        }))
     }
 
     /// Runs the polling loop until `stop_flag` becomes `true`, invoking `on_tick` on each cycle.
-    ///
-    /// Designed so both CLI runners and future GUI background workers can share the same loop.
     pub fn run_until(
         &mut self,
         stop_flag: &AtomicBool,
-        mut on_tick: impl FnMut(&TickReport),
+        mut on_tick: impl FnMut(&EngineTick),
     ) -> Result<(), AppError> {
         while !stop_flag.load(Ordering::Relaxed) {
-            let report = self.tick()?;
-            on_tick(&report);
+            let tick = self.tick()?;
+            on_tick(&tick);
             thread::sleep(self.poll_interval);
         }
 
@@ -170,7 +238,7 @@ where
         Ok(())
     }
 
-    /// Runs the polling loop indefinitely, printing car and color transitions to stdout.
+    /// Runs the polling loop indefinitely, printing connection, car, and color transitions to stdout.
     pub fn run_forever(&mut self) -> Result<(), AppError> {
         println!(
             "Starting RPM LED monitor (telemetry: {}, led: {}, poll: {:?})",
@@ -180,7 +248,22 @@ where
         );
 
         let never_stop = AtomicBool::new(false);
-        self.run_until(&never_stop, |report| {
+        self.run_until(&never_stop, print_cli_tick)
+    }
+}
+
+/// Prints concise human-readable updates for CLI runners.
+pub fn print_cli_tick(tick: &EngineTick) {
+    match tick {
+        EngineTick::WaitingForGame {
+            just_disconnected: true,
+        } => {
+            println!("Waiting for Assetto Corsa session...");
+        }
+        EngineTick::WaitingForGame {
+            just_disconnected: false,
+        } => {}
+        EngineTick::Sample(report) => {
             if report.car_changed {
                 let car = report.sample.car_model.as_deref().unwrap_or("unknown");
                 println!(
@@ -198,18 +281,23 @@ where
                     report.mapped.color
                 );
             }
-        })
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::error::{LedError, TelemetryError};
+    use crate::error::LedError;
     use crate::mapper::RpmZone;
     use std::collections::VecDeque;
 
-    struct MockTelemetry(VecDeque<(u32, Option<u32>, Option<&'static str>)>);
+    enum MockStep {
+        Waiting,
+        Data(u32, Option<u32>, Option<&'static str>),
+    }
+
+    struct MockTelemetry(VecDeque<MockStep>);
 
     impl TelemetryProvider for MockTelemetry {
         fn name(&self) -> &str {
@@ -217,22 +305,24 @@ mod tests {
         }
 
         fn read_sample(&mut self) -> Result<TelemetrySample, TelemetryError> {
-            let (rpm, max_rpm, car) = self
-                .0
-                .pop_front()
-                .unwrap_or((3_000, Some(7_000), Some("car_a")));
-            Ok(TelemetrySample {
-                packet_id: 1,
-                rpm,
-                max_rpm,
-                gear: 2,
-                speed_kmh: 100.0,
-                throttle: 1.0,
-                brake: 0.0,
-                pit_limiter_on: false,
-                car_model: car.map(str::to_string),
-                track: Some("monza".into()),
-            })
+            match self.0.pop_front().unwrap_or(MockStep::Waiting) {
+                MockStep::Waiting => Err(TelemetryError::NotAvailable {
+                    name: "Local\\acpmf_physics".to_string(),
+                }),
+                MockStep::Data(rpm, max_rpm, car) => Ok(TelemetrySample {
+                    packet_id: 1,
+                    rpm,
+                    max_rpm,
+                    gear: 3,
+                    speed_kmh: 100.0,
+                    throttle: 1.0,
+                    brake: 0.0,
+                    pit_limiter_on: false,
+                    status: GameStatus::Live,
+                    car_model: car.map(str::to_string),
+                    track: Some("monza".into()),
+                }),
+            }
         }
     }
 
@@ -273,13 +363,13 @@ mod tests {
     }
 
     #[test]
-    fn deduplicates_colors_and_detects_car_limiter_changes() {
+    fn waits_for_game_then_connects_and_reconnects_cleanly() {
         let telemetry = MockTelemetry(VecDeque::from([
-            (3_000, Some(7_000), Some("car_a")),
-            (4_500, Some(7_000), Some("car_a")),
-            (6_000, Some(7_000), Some("car_a")),
-            (6_950, Some(7_000), Some("car_a")),
-            (7_000, Some(10_000), Some("car_b")),
+            MockStep::Waiting,
+            MockStep::Waiting,
+            MockStep::Data(3_000, Some(7_000), Some("car_a")),
+            MockStep::Waiting,
+            MockStep::Data(8_500, Some(9_000), Some("car_b")),
         ]));
         let led = RecordingLed::new(None);
         let mut engine = RpmLedEngine::new(
@@ -290,7 +380,60 @@ mod tests {
         );
 
         let now = Instant::now();
-        let reports: Vec<TickReport> = (0..5).map(|_| engine.tick_at(now).unwrap()).collect();
+        assert!(matches!(
+            engine.tick_at(now).unwrap(),
+            EngineTick::WaitingForGame {
+                just_disconnected: true
+            }
+        ));
+        assert!(matches!(
+            engine.tick_at(now).unwrap(),
+            EngineTick::WaitingForGame {
+                just_disconnected: false
+            }
+        ));
+
+        let connected = engine.tick_at(now).unwrap();
+        assert!(connected.snapshot().connected);
+        assert_eq!(connected.snapshot().car_model.as_deref(), Some("car_a"));
+
+        assert!(matches!(
+            engine.tick_at(now).unwrap(),
+            EngineTick::WaitingForGame {
+                just_disconnected: true
+            }
+        ));
+
+        let reconnected = engine.tick_at(now).unwrap();
+        assert!(reconnected.snapshot().connected);
+        assert_eq!(reconnected.snapshot().car_model.as_deref(), Some("car_b"));
+        assert_eq!(reconnected.snapshot().effective_max_rpm, 9_000);
+    }
+
+    #[test]
+    fn deduplicates_colors_and_detects_car_limiter_changes() {
+        let telemetry = MockTelemetry(VecDeque::from([
+            MockStep::Data(3_000, Some(7_000), Some("car_a")),
+            MockStep::Data(4_500, Some(7_000), Some("car_a")),
+            MockStep::Data(6_000, Some(7_000), Some("car_a")),
+            MockStep::Data(6_950, Some(7_000), Some("car_a")),
+            MockStep::Data(7_000, Some(10_000), Some("car_b")),
+        ]));
+        let led = RecordingLed::new(None);
+        let mut engine = RpmLedEngine::new(
+            telemetry,
+            led,
+            RpmMapper::default(),
+            DEFAULT_POLL_INTERVAL,
+        );
+
+        let now = Instant::now();
+        let reports: Vec<TickReport> = (0..5)
+            .map(|_| match engine.tick_at(now).unwrap() {
+                EngineTick::Sample(r) => r,
+                EngineTick::WaitingForGame { .. } => panic!("expected sample"),
+            })
+            .collect();
 
         assert_eq!(
             reports.iter().map(|r| r.led_sent).collect::<Vec<_>>(),
@@ -309,9 +452,9 @@ mod tests {
     #[test]
     fn resends_current_color_when_provider_keepalive_expires() {
         let telemetry = MockTelemetry(VecDeque::from([
-            (3_000, Some(7_000), Some("car_a")),
-            (3_100, Some(7_000), Some("car_a")),
-            (3_200, Some(7_000), Some("car_a")),
+            MockStep::Data(3_000, Some(7_000), Some("car_a")),
+            MockStep::Data(3_100, Some(7_000), Some("car_a")),
+            MockStep::Data(3_200, Some(7_000), Some("car_a")),
         ]));
         let led = RecordingLed::new(Some(Duration::from_secs(1)));
         let mut engine = RpmLedEngine::new(
@@ -322,9 +465,14 @@ mod tests {
         );
 
         let t0 = Instant::now();
-        let r0 = engine.tick_at(t0).unwrap();
-        let r1 = engine.tick_at(t0 + Duration::from_millis(400)).unwrap();
-        let r2 = engine.tick_at(t0 + Duration::from_millis(1_100)).unwrap();
+        let unwrap_sample = |t: EngineTick| match t {
+            EngineTick::Sample(r) => r,
+            _ => panic!("expected sample"),
+        };
+
+        let r0 = unwrap_sample(engine.tick_at(t0).unwrap());
+        let r1 = unwrap_sample(engine.tick_at(t0 + Duration::from_millis(400)).unwrap());
+        let r2 = unwrap_sample(engine.tick_at(t0 + Duration::from_millis(1_100)).unwrap());
 
         assert!(r0.color_changed && r0.led_sent);
         assert!(!r1.color_changed && !r1.led_sent);
@@ -335,8 +483,8 @@ mod tests {
     #[test]
     fn hot_updating_mapper_forces_immediate_led_refresh_and_run_until_stops_cleanly() {
         let telemetry = MockTelemetry(VecDeque::from([
-            (3_000, Some(7_000), Some("car_a")),
-            (3_000, Some(7_000), Some("car_a")),
+            MockStep::Data(3_000, Some(7_000), Some("car_a")),
+            MockStep::Data(3_000, Some(7_000), Some("car_a")),
         ]));
         let led = RecordingLed::new(None);
         let mut engine = RpmLedEngine::new(
@@ -349,7 +497,6 @@ mod tests {
         let first = engine.tick().unwrap();
         assert_eq!(first.snapshot().active_color, Rgb::GREEN);
 
-        // Live-update zones as a future GUI would
         engine.set_mapper(RpmMapper::new(
             vec![RpmZone::new("custom", 0.0, Rgb::new(0, 128, 255))],
             7_000,
@@ -360,8 +507,8 @@ mod tests {
         let stop = AtomicBool::new(false);
         let mut snapshots = Vec::new();
         engine
-            .run_until(&stop, |report| {
-                snapshots.push(report.snapshot());
+            .run_until(&stop, |tick| {
+                snapshots.push(tick.snapshot());
                 stop.store(true, Ordering::Relaxed);
             })
             .unwrap();

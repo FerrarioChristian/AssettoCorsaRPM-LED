@@ -1,5 +1,5 @@
 use crate::error::TelemetryError;
-use crate::telemetry::{TelemetryProvider, TelemetrySample};
+use crate::telemetry::{GameStatus, TelemetryProvider, TelemetrySample};
 
 /// Deterministic simulated telemetry source that sweeps RPM up and down
 /// across a configured car rev limiter for local development and testing.
@@ -63,11 +63,12 @@ impl TelemetryProvider for SimulatedTelemetry {
             packet_id: self.packet_id,
             rpm: current_rpm,
             max_rpm: Some(self.max_rpm),
-            gear: 3,
+            gear: 4,
             speed_kmh: (current_rpm as f32) * 0.025,
             throttle: if self.ascending { 1.0 } else { 0.0 },
             brake: if self.ascending { 0.0 } else { 0.5 },
             pit_limiter_on: false,
+            status: GameStatus::Live,
             car_model: Some(self.car_model.clone()),
             track: Some(self.track.clone()),
         })

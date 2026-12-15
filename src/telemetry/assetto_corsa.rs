@@ -1,8 +1,5 @@
-use std::thread;
-use std::time::Duration;
-
 use crate::error::TelemetryError;
-use crate::telemetry::{TelemetryProvider, TelemetrySample};
+use crate::telemetry::{GameStatus, TelemetryProvider, TelemetrySample};
 
 /// Windows shared memory object name for Assetto Corsa physics telemetry (`SPageFilePhysics`).
 pub const PHYSICS_SHM_NAME: &str = "Local\\acpmf_physics";
@@ -10,11 +7,17 @@ pub const PHYSICS_SHM_NAME: &str = "Local\\acpmf_physics";
 /// Windows shared memory object name for Assetto Corsa static session/car info (`SPageFileStatic`).
 pub const STATIC_SHM_NAME: &str = "Local\\acpmf_static";
 
+/// Windows shared memory object name for Assetto Corsa graphics/session state (`SPageFileGraphic`).
+pub const GRAPHICS_SHM_NAME: &str = "Local\\acpmf_graphics";
+
 /// Minimum byte length of `SPageFilePhysics` matching the AC1/ACC layout (193 x 4-byte fields).
 pub const PHYSICS_SHM_SIZE: usize = 772;
 
 /// Minimum byte length of `SPageFileStatic` required to read up through `maxFuel` (past `maxRpm`).
 pub const STATIC_SHM_SIZE: usize = 420;
+
+/// Minimum byte length of `SPageFileGraphic` required to read `packetId`, `status`, and `session`.
+pub const GRAPHICS_SHM_SIZE: usize = 12;
 
 // Byte offsets inside `SPageFilePhysics` (all 4-byte aligned, little-endian).
 const PHYS_OFFSET_PACKET_ID: usize = 0;
@@ -27,14 +30,14 @@ const PHYS_OFFSET_PIT_LIMITER_ON: usize = 248;
 const PHYS_OFFSET_CURRENT_MAX_RPM: usize = 588;
 
 // Byte offsets inside `SPageFileStatic` (`#pragma pack(4)` / MSVC default 4-byte alignment).
-// smVersion[15] (0..30), acVersion[15] (30..60), numberOfSessions (60..64), numCars (64..68),
-// carModel[33] (68..134), track[33] (134..200), playerName[33] (200..266),
-// playerSurname[33] (266..332), playerNick[33] (332..398), 2 bytes padding (398..400),
-// sectorCount (400..404), maxTorque (404..408), maxPower (408..412), maxRpm (412..416), maxFuel (416..420).
 const STATIC_OFFSET_CAR_MODEL: usize = 68;
 const STATIC_CHAR_LEN: usize = 33;
 const STATIC_OFFSET_TRACK: usize = 134;
 const STATIC_OFFSET_MAX_RPM: usize = 412;
+
+// Byte offsets inside `SPageFileGraphic` (all 4-byte aligned, little-endian).
+const GRAPHICS_OFFSET_PACKET_ID: usize = 0;
+const GRAPHICS_OFFSET_STATUS: usize = 4;
 
 // Sanity bounds for interpreting `currentMaxRpm` (which is `f32` in AC1 docs and `i32` in ACC).
 const MIN_VALID_LIMITER_RPM: u32 = 1_000;
@@ -59,6 +62,13 @@ pub struct StaticSnapshot {
     pub car_model: Option<String>,
     pub track: Option<String>,
     pub max_rpm: Option<u32>,
+}
+
+/// Parsed subset of `SPageFileGraphic`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GraphicsSnapshot {
+    pub packet_id: i32,
+    pub status: GameStatus,
 }
 
 /// Parses a raw `SPageFilePhysics` byte buffer into a [`PhysicsSnapshot`].
@@ -118,7 +128,21 @@ pub fn parse_static_buffer(buf: &[u8]) -> Result<StaticSnapshot, TelemetryError>
     })
 }
 
-/// Combines physics and static snapshots into a single [`TelemetrySample`].
+/// Parses a raw `SPageFileGraphic` byte buffer into a [`GraphicsSnapshot`].
+pub fn parse_graphics_buffer(buf: &[u8]) -> Result<GraphicsSnapshot, TelemetryError> {
+    if buf.len() < GRAPHICS_SHM_SIZE {
+        return Err(TelemetryError::BufferTooSmall {
+            expected: GRAPHICS_SHM_SIZE,
+            actual: buf.len(),
+        });
+    }
+
+    let packet_id = read_i32_le(buf, GRAPHICS_OFFSET_PACKET_ID);
+    let status = GameStatus::from_ac_code(read_i32_le(buf, GRAPHICS_OFFSET_STATUS));
+    Ok(GraphicsSnapshot { packet_id, status })
+}
+
+/// Combines physics, static, and graphics snapshots into a single [`TelemetrySample`].
 ///
 /// Limiter priority:
 /// 1. `physics.current_max_rpm` (supports dynamic/variable rev limiters)
@@ -126,6 +150,7 @@ pub fn parse_static_buffer(buf: &[u8]) -> Result<StaticSnapshot, TelemetryError>
 pub fn combine_snapshots(
     physics: PhysicsSnapshot,
     static_info: Option<&StaticSnapshot>,
+    graphics_info: Option<&GraphicsSnapshot>,
 ) -> TelemetrySample {
     let max_rpm = physics
         .current_max_rpm
@@ -140,15 +165,13 @@ pub fn combine_snapshots(
         throttle: physics.throttle,
         brake: physics.brake,
         pit_limiter_on: physics.pit_limiter_on,
+        status: graphics_info.map(|g| g.status).unwrap_or(GameStatus::Live),
         car_model: static_info.and_then(|s| s.car_model.clone()),
         track: static_info.and_then(|s| s.track.clone()),
     }
 }
 
 /// Interprets `currentMaxRpm` safely across both AC1 (`f32`) and ACC (`i32`) binary layouts.
-///
-/// The bit representations of valid RPMs in `[1000, 30000]` never overlap between `i32` and
-/// IEEE-754 `f32`, so both formats can be detected unambiguously.
 fn parse_current_max_rpm(buf: &[u8], offset: usize) -> Option<u32> {
     let as_i32 = read_i32_le(buf, offset);
     if (MIN_VALID_LIMITER_RPM as i32..=MAX_VALID_LIMITER_RPM as i32).contains(&as_i32) {
@@ -206,7 +229,10 @@ fn read_f32_le(buf: &[u8], offset: usize) -> f32 {
 
 #[cfg(windows)]
 mod platform {
-    use super::{PHYSICS_SHM_NAME, PHYSICS_SHM_SIZE, STATIC_SHM_NAME, STATIC_SHM_SIZE};
+    use super::{
+        GRAPHICS_SHM_NAME, GRAPHICS_SHM_SIZE, PHYSICS_SHM_NAME, PHYSICS_SHM_SIZE, STATIC_SHM_NAME,
+        STATIC_SHM_SIZE,
+    };
     use crate::error::TelemetryError;
     use std::ffi::OsStr;
     use std::os::windows::ffi::OsStrExt;
@@ -220,6 +246,10 @@ mod platform {
         view: MEMORY_MAPPED_VIEW_ADDRESS,
         size: usize,
     }
+
+    // SAFETY: `SharedMemoryRegion` owns its Windows handle and read-only view exclusively.
+    // Moving it across threads (e.g. into a GUI background worker) is safe.
+    unsafe impl Send for SharedMemoryRegion {}
 
     impl SharedMemoryRegion {
         pub fn open(name: &str, size: usize) -> Result<Self, TelemetryError> {
@@ -278,73 +308,125 @@ mod platform {
     pub fn open_static() -> Result<SharedMemoryRegion, TelemetryError> {
         SharedMemoryRegion::open(STATIC_SHM_NAME, STATIC_SHM_SIZE)
     }
+
+    pub fn open_graphics() -> Result<SharedMemoryRegion, TelemetryError> {
+        SharedMemoryRegion::open(GRAPHICS_SHM_NAME, GRAPHICS_SHM_SIZE)
+    }
 }
 
-/// Reads real-time engine telemetry and car limits from Assetto Corsa's Windows shared memory
-/// (`Local\acpmf_physics` and `Local\acpmf_static`).
+/// Non-blocking, self-reconnecting reader for Assetto Corsa's Windows shared memory
+/// (`Local\acpmf_physics`, `Local\acpmf_static`, and `Local\acpmf_graphics`).
+///
+/// Can be started *before* Assetto Corsa is launched: it polls cleanly for shared memory
+/// availability and automatically reconnects when switching sessions or cars (e.g. via
+/// Content Manager).
 pub struct AssettoCorsaTelemetry {
     #[cfg(windows)]
-    physics: platform::SharedMemoryRegion,
+    physics: Option<platform::SharedMemoryRegion>,
     #[cfg(windows)]
     static_shm: Option<platform::SharedMemoryRegion>,
+    #[cfg(windows)]
+    graphics_shm: Option<platform::SharedMemoryRegion>,
     #[cfg(windows)]
     physics_buf: Vec<u8>,
     #[cfg(windows)]
     static_buf: Vec<u8>,
+    #[cfg(windows)]
+    graphics_buf: Vec<u8>,
+    #[cfg(windows)]
+    last_probe: Option<std::time::Instant>,
+    #[cfg(windows)]
+    last_packet_id: Option<i32>,
+    #[cfg(windows)]
+    last_packet_change: Option<std::time::Instant>,
 }
 
 impl AssettoCorsaTelemetry {
-    /// Connects immediately to Assetto Corsa shared memory, returning an error if the game
-    /// is not running yet.
+    /// Creates a new non-blocking telemetry reader.
+    ///
+    /// Does not require Assetto Corsa to be running yet; it will attach automatically
+    /// as soon as a session starts.
     #[cfg(windows)]
-    pub fn connect() -> Result<Self, TelemetryError> {
-        let physics = platform::open_physics()?;
-        let static_shm = platform::open_static().ok();
-        Ok(Self {
-            physics,
-            static_shm,
+    pub fn new() -> Self {
+        Self {
+            physics: None,
+            static_shm: None,
+            graphics_shm: None,
             physics_buf: vec![0u8; PHYSICS_SHM_SIZE],
             static_buf: vec![0u8; STATIC_SHM_SIZE],
-        })
+            graphics_buf: vec![0u8; GRAPHICS_SHM_SIZE],
+            last_probe: None,
+            last_packet_id: None,
+            last_packet_change: None,
+        }
     }
 
     #[cfg(not(windows))]
-    pub fn connect() -> Result<Self, TelemetryError> {
-        Err(TelemetryError::UnsupportedPlatform)
+    pub fn new() -> Self {
+        Self {}
     }
 
-    /// Waits until Assetto Corsa opens its shared memory, polling every `retry_interval`.
-    pub fn connect_or_wait(retry_interval: Duration) -> Result<Self, TelemetryError> {
-        let mut notified = false;
-        loop {
-            match Self::connect() {
-                Ok(ac) => return Ok(ac),
-                Err(TelemetryError::NotAvailable { .. }) => {
-                    if !notified {
-                        println!("Waiting for Assetto Corsa to start...");
-                        notified = true;
-                    }
-                    thread::sleep(retry_interval);
-                }
-                Err(other) => return Err(other),
+    #[cfg(windows)]
+    fn detach(&mut self) {
+        self.physics = None;
+        self.static_shm = None;
+        self.graphics_shm = None;
+        self.last_packet_id = None;
+        self.last_packet_change = None;
+    }
+
+    #[cfg(windows)]
+    fn try_attach(&mut self) -> Result<(), TelemetryError> {
+        let now = std::time::Instant::now();
+        if let Some(prev) = self.last_probe {
+            if now.saturating_duration_since(prev) < std::time::Duration::from_millis(500) {
+                return Err(TelemetryError::NotAvailable {
+                    name: PHYSICS_SHM_NAME.to_string(),
+                });
             }
         }
+        self.last_probe = Some(now);
+
+        let physics = platform::open_physics()?;
+        self.physics = Some(physics);
+        self.static_shm = platform::open_static().ok();
+        self.graphics_shm = platform::open_graphics().ok();
+        self.last_packet_id = None;
+        self.last_packet_change = Some(now);
+        Ok(())
+    }
+}
+
+impl Default for AssettoCorsaTelemetry {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
 impl TelemetryProvider for AssettoCorsaTelemetry {
     fn name(&self) -> &str {
-        "Assetto Corsa Shared Memory (physics + static)"
+        "Assetto Corsa Shared Memory (physics + static + graphics)"
     }
 
     #[cfg(windows)]
     fn read_sample(&mut self) -> Result<TelemetrySample, TelemetryError> {
-        self.physics.copy_into(&mut self.physics_buf);
+        if self.physics.is_none() {
+            self.try_attach()?;
+        }
+
+        let physics_region = self
+            .physics
+            .as_ref()
+            .expect("physics region attached above");
+        physics_region.copy_into(&mut self.physics_buf);
         let physics = parse_physics_buffer(&self.physics_buf)?;
 
-        // Lazily attach to `acpmf_static` if it wasn't ready at startup.
+        // Lazily attach static & graphics regions if they appeared right after physics.
         if self.static_shm.is_none() {
             self.static_shm = platform::open_static().ok();
+        }
+        if self.graphics_shm.is_none() {
+            self.graphics_shm = platform::open_graphics().ok();
         }
 
         let static_info = self.static_shm.as_ref().and_then(|region| {
@@ -352,7 +434,51 @@ impl TelemetryProvider for AssettoCorsaTelemetry {
             parse_static_buffer(&self.static_buf).ok()
         });
 
-        Ok(combine_snapshots(physics, static_info.as_ref()))
+        let graphics_info = self.graphics_shm.as_ref().and_then(|region| {
+            region.copy_into(&mut self.graphics_buf);
+            parse_graphics_buffer(&self.graphics_buf).ok()
+        });
+
+        // If the game explicitly reports AC_OFF, detach so we cleanly re-attach on the next session.
+        if let Some(g) = &graphics_info {
+            if g.status == GameStatus::Off {
+                self.detach();
+                return Err(TelemetryError::NotAvailable {
+                    name: PHYSICS_SHM_NAME.to_string(),
+                });
+            }
+        }
+
+        // Detect when `ac.exe` exits without setting AC_OFF (e.g. closing session in Content Manager):
+        // if physics packet_id hasn't changed for > 2s, verify the mapping still exists.
+        let now = std::time::Instant::now();
+        if self.last_packet_id != Some(physics.packet_id) {
+            self.last_packet_id = Some(physics.packet_id);
+            self.last_packet_change = Some(now);
+        } else if let Some(since) = self.last_packet_change {
+            let is_paused = matches!(
+                graphics_info.map(|g| g.status),
+                Some(GameStatus::Pause | GameStatus::Replay)
+            );
+            if !is_paused
+                && now.saturating_duration_since(since) >= std::time::Duration::from_secs(2)
+            {
+                // Probe if a fresh handle can still be opened (fails if ac.exe closed).
+                if platform::open_physics().is_err() {
+                    self.detach();
+                    return Err(TelemetryError::NotAvailable {
+                        name: PHYSICS_SHM_NAME.to_string(),
+                    });
+                }
+                self.last_packet_change = Some(now);
+            }
+        }
+
+        Ok(combine_snapshots(
+            physics,
+            static_info.as_ref(),
+            graphics_info.as_ref(),
+        ))
     }
 
     #[cfg(not(windows))]
@@ -366,8 +492,6 @@ mod tests {
     use super::*;
     use std::mem::offset_of;
 
-    /// Mirror of Kunos's `#pragma pack(4)` `SPageFileStatic` header to verify our manual offsets
-    /// at test time against Rust's `#[repr(C)]` layout (natural alignment is 4 bytes).
     #[repr(C)]
     struct StaticLayoutMirror {
         sm_version: [u16; 15],
@@ -418,11 +542,26 @@ mod tests {
         buf
     }
 
+    fn make_graphics_buffer(packet_id: i32, status_code: i32) -> Vec<u8> {
+        let mut buf = vec![0u8; GRAPHICS_SHM_SIZE];
+        buf[GRAPHICS_OFFSET_PACKET_ID..GRAPHICS_OFFSET_PACKET_ID + 4]
+            .copy_from_slice(&packet_id.to_le_bytes());
+        buf[GRAPHICS_OFFSET_STATUS..GRAPHICS_OFFSET_STATUS + 4]
+            .copy_from_slice(&status_code.to_le_bytes());
+        buf
+    }
+
     #[test]
     fn static_offsets_match_c_pack_4_layout() {
-        assert_eq!(offset_of!(StaticLayoutMirror, car_model), STATIC_OFFSET_CAR_MODEL);
+        assert_eq!(
+            offset_of!(StaticLayoutMirror, car_model),
+            STATIC_OFFSET_CAR_MODEL
+        );
         assert_eq!(offset_of!(StaticLayoutMirror, track), STATIC_OFFSET_TRACK);
-        assert_eq!(offset_of!(StaticLayoutMirror, max_rpm), STATIC_OFFSET_MAX_RPM);
+        assert_eq!(
+            offset_of!(StaticLayoutMirror, max_rpm),
+            STATIC_OFFSET_MAX_RPM
+        );
         assert_eq!(std::mem::size_of::<StaticLayoutMirror>(), STATIC_SHM_SIZE);
     }
 
@@ -456,36 +595,48 @@ mod tests {
     }
 
     #[test]
-    fn parses_static_buffer_car_and_max_rpm() {
-        let buf = make_static_buffer("ks_ferrari_488_gt3", "monza", 8_200);
-        let static_info = parse_static_buffer(&buf).expect("valid static buffer should parse");
-
+    fn parses_static_and_graphics_buffers() {
+        let static_buf = make_static_buffer("ks_ferrari_488_gt3", "monza", 8_200);
+        let static_info = parse_static_buffer(&static_buf).unwrap();
         assert_eq!(static_info.car_model.as_deref(), Some("ks_ferrari_488_gt3"));
         assert_eq!(static_info.track.as_deref(), Some("monza"));
         assert_eq!(static_info.max_rpm, Some(8_200));
+
+        let gfx_live = parse_graphics_buffer(&make_graphics_buffer(10, 2)).unwrap();
+        assert_eq!(gfx_live.status, GameStatus::Live);
+
+        let gfx_pause = parse_graphics_buffer(&make_graphics_buffer(11, 3)).unwrap();
+        assert_eq!(gfx_pause.status, GameStatus::Pause);
+
+        let gfx_off = parse_graphics_buffer(&make_graphics_buffer(12, 0)).unwrap();
+        assert_eq!(gfx_off.status, GameStatus::Off);
     }
 
     #[test]
-    fn combines_physics_and_static_with_dynamic_limiter_priority() {
+    fn combines_physics_static_and_graphics() {
         let static_info = StaticSnapshot {
             car_model: Some("ks_porsche_911_gt3_r".into()),
             track: Some("spa".into()),
             max_rpm: Some(9_000),
         };
+        let graphics = GraphicsSnapshot {
+            packet_id: 99,
+            status: GameStatus::Pause,
+        };
 
-        // When physics current_max_rpm is absent (AC1 default), use static max_rpm.
         let phys_no_dynamic = parse_physics_buffer(&make_physics_buffer(1, 7500, 4, 210.0)).unwrap();
-        let combined = combine_snapshots(phys_no_dynamic, Some(&static_info));
+        let combined = combine_snapshots(phys_no_dynamic, Some(&static_info), Some(&graphics));
         assert_eq!(combined.max_rpm, Some(9_000));
+        assert_eq!(combined.status, GameStatus::Pause);
         assert_eq!(combined.car_model.as_deref(), Some("ks_porsche_911_gt3_r"));
 
-        // When physics current_max_rpm is set (dynamic limiter), prefer it over static max_rpm.
         let mut phys_buf = make_physics_buffer(2, 7500, 4, 210.0);
         phys_buf[PHYS_OFFSET_CURRENT_MAX_RPM..PHYS_OFFSET_CURRENT_MAX_RPM + 4]
             .copy_from_slice(&8_400_i32.to_le_bytes());
         let phys_dynamic = parse_physics_buffer(&phys_buf).unwrap();
-        let combined_dynamic = combine_snapshots(phys_dynamic, Some(&static_info));
+        let combined_dynamic = combine_snapshots(phys_dynamic, Some(&static_info), None);
         assert_eq!(combined_dynamic.max_rpm, Some(8_400));
+        assert_eq!(combined_dynamic.status, GameStatus::Live);
     }
 
     #[test]
@@ -512,6 +663,15 @@ mod tests {
             TelemetryError::BufferTooSmall {
                 expected: STATIC_SHM_SIZE,
                 actual: 32
+            }
+        ));
+
+        let err = parse_graphics_buffer(&[0u8; 4]).unwrap_err();
+        assert!(matches!(
+            err,
+            TelemetryError::BufferTooSmall {
+                expected: GRAPHICS_SHM_SIZE,
+                actual: 4
             }
         ));
     }
