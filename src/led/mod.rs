@@ -1,4 +1,5 @@
 pub mod console;
+pub mod discovery;
 pub mod wled;
 
 use std::time::Duration;

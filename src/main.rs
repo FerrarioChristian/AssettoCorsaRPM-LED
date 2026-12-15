@@ -6,6 +6,7 @@ use clap::{Parser, ValueEnum};
 
 use ac_rpm_led::config::AppConfig;
 use ac_rpm_led::engine::{print_cli_tick, RpmLedEngine};
+use ac_rpm_led::led::discovery::discover_wled_devices;
 use ac_rpm_led::led::wled::{WledConfig, WledTransport};
 use ac_rpm_led::led::{build_provider, LedConfig};
 use ac_rpm_led::mapper::RpmMapper;
@@ -41,6 +42,10 @@ struct Cli {
     /// Generate a default TOML configuration file and exit.
     #[arg(long, value_name = "PATH", num_args = 0..=1, default_missing_value = DEFAULT_CONFIG_PATH)]
     init_config: Option<PathBuf>,
+
+    /// Scan the local network via mDNS for ESP32 devices running WLED and exit.
+    #[arg(long)]
+    discover_wled: bool,
 
     /// Use simulated telemetry instead of Assetto Corsa shared memory (works on macOS/Linux/Windows).
     #[arg(long)]
@@ -165,6 +170,28 @@ fn main() {
             process::exit(1);
         }
         println!("Wrote default configuration to {}", out_path.display());
+        return;
+    }
+
+    if cli.discover_wled {
+        println!("Scanning local network for WLED ESP32 devices (mDNS)...");
+        match discover_wled_devices(std::time::Duration::from_secs(3)) {
+            Ok(devices) if devices.is_empty() => {
+                println!("No WLED devices found on the local network.");
+            }
+            Ok(devices) => {
+                for dev in devices {
+                    println!(
+                        "  - {} -> {} ({}:{})",
+                        dev.name, dev.ip, dev.hostname, dev.port
+                    );
+                }
+            }
+            Err(err) => {
+                eprintln!("Discovery error: {err}");
+                process::exit(1);
+            }
+        }
         return;
     }
 
