@@ -62,6 +62,7 @@ pub struct RpmLedEngine<T, L> {
     led: L,
     mapper: RpmMapper,
     poll_interval: Duration,
+    last_zone_index: Option<usize>,
     last_color: Option<Rgb>,
     last_sent_at: Option<Instant>,
     last_car: Option<(Option<String>, u32)>,
@@ -78,6 +79,7 @@ where
             led,
             mapper,
             poll_interval,
+            last_zone_index: None,
             last_color: None,
             last_sent_at: None,
             last_car: None,
@@ -92,6 +94,7 @@ where
     /// Resets the cached color so the next tick immediately reflects the updated mapping.
     pub fn set_mapper(&mut self, mapper: RpmMapper) {
         self.mapper = mapper.normalized();
+        self.last_zone_index = None;
         self.last_color = None;
     }
 
@@ -107,13 +110,23 @@ where
     /// Executes a single tick using an explicit timestamp (useful for deterministic tests).
     pub fn tick_at(&mut self, now: Instant) -> Result<TickReport, AppError> {
         let sample = self.telemetry.read_sample()?;
-        let mapped = self.mapper.map_rpm(sample.rpm, sample.max_rpm);
+        let effective_max = self
+            .mapper
+            .max_rpm_override()
+            .or_else(|| sample.max_rpm.filter(|&v| v > 0))
+            .unwrap_or_else(|| self.mapper.fallback_max_rpm());
 
-        let current_car = (sample.car_model.clone(), mapped.effective_max_rpm);
+        let current_car = (sample.car_model.clone(), effective_max);
         let car_changed = self.last_car.as_ref() != Some(&current_car);
         if car_changed {
             self.last_car = Some(current_car);
+            self.last_zone_index = None;
         }
+
+        let mapped = self
+            .mapper
+            .map_rpm_with_state(sample.rpm, sample.max_rpm, self.last_zone_index);
+        self.last_zone_index = Some(mapped.zone_index);
 
         let color_changed = self.last_color != Some(mapped.color);
         let keepalive_due = match (self.led.keepalive_interval(), self.last_sent_at) {
