@@ -1,75 +1,72 @@
 # AssettoCorsaRPM-LED
 
-A modular Rust application that reads **Assetto Corsa** shared memory (`acpmf_physics` + `acpmf_static`) in real time and drives an LED strip (starting with **ESP32 + WLED**) according to how close the engine is to the active car's rev limiter.
+A modular Rust application (CLI + native desktop GUI) that reads **Assetto Corsa** shared memory (`acpmf_physics` + `acpmf_static` + `acpmf_graphics`) in real time and drives an LED strip (**ESP32 + WLED**) according to how close the engine is to the active car's rev limiter.
 
 ## Features
 
-- **Dynamic per-car rev limiter** — Automatically reads `currentMaxRpm` from `Local\acpmf_physics` and `maxRpm` / `carModel` from `Local\acpmf_static`, scaling RPM shift zones dynamically for every car (street cars, GT3, F1, etc.).
-- **Wait for game startup** — Automatically waits until Assetto Corsa opens its shared memory instead of crashing if started before the game.
-- **ESP32 WLED support** — Supports both:
-  - **UDP Realtime (`DRGB` / `DNRGB`, port `21324`)** for ultra-low-latency updates, automatic keepalive, and smooth gradients without overwhelming the microcontroller.
+- **Automatic game detection & reconnection** — Launch the app *before* or *after* Assetto Corsa; it automatically attaches when you enter a session and cleanly reconnects when you switch cars/tracks (e.g. via Content Manager).
+- **Dynamic per-car rev limiter** — Automatically reads `currentMaxRpm` (`Local\acpmf_physics`), `maxRpm` / `carModel` / `track` (`Local\acpmf_static`), and session status (`Local\acpmf_graphics`). No manual car configuration required.
+- **Anti-flicker rev-limiter hysteresis** — Downward hysteresis margin (default `1.5%`) prevents rapid color flickering when the engine bounces on the rev limiter while keeping upshift transitions instantaneous.
+- **ESP32 WLED support + LAN auto-discovery** — Supports both:
+  - **UDP Realtime (`DRGB` / `DNRGB`, port `21324`)** with automatic keepalive for ultra-low-latency updates and optional smooth gradients.
   - **HTTP JSON API (`POST /json/state`, port `80`)** for controlling a specific WLED segment directly.
-- **Extensible LED architecture** — Built around the `LedProvider` trait (`src/led/mod.rs`), making it straightforward to add future backends (OpenRGB, Philips Hue, Serial/Arduino, MQTT, Zled, etc.).
-- **Configurable TOML zones & GUI-ready core** — Percentage-based RPM zones, colors, smooth gradient mode, and provider settings live in `config.toml` and in a library crate (`ac_rpm_led`) designed to plug directly into a future desktop GUI (`egui`/`eframe`, `iced`, or `tauri`).
-- **Cross-platform simulation mode** — Includes a `--simulate` telemetry source so you can develop and test LED strips on macOS, Linux, or Windows without launching Assetto Corsa.
+  - **mDNS auto-discovery (`_wled._tcp.local.`)** to find your ESP32 IP automatically from the GUI or CLI (`--discover-wled`).
+- **Native Desktop GUI (`egui` / `eframe`)** — Live RPM & color preview, auto-detected car/limiter display, WLED IP + mDNS scan button, interactive percentage sliders, color pickers, hysteresis slider, and one-click `config.toml` saving.
+- **Extensible LED architecture** — Built around the `LedProvider` trait (`src/led/mod.rs`), ready for future backends (OpenRGB, Philips Hue, Serial/Arduino, MQTT, Zled, etc.).
 
 ## Quick Start
 
-### 1. Build
+### Desktop GUI (Recommended)
 
 ```bash
-cargo build --release
+cargo run --release --bin ac-rpm-led-gui
 ```
 
-### 2. Generate and customize `config.toml`
+From the GUI you can:
+1. Click **"Cerca WLED in rete"** (or enter your ESP32 IP manually).
+2. Tune brightness, smooth gradient, anti-flicker hysteresis, percentage thresholds, and colors with live preview.
+3. Click **"Salva config.toml"** to persist your settings.
+
+### Headless CLI
 
 ```bash
-cargo run -- --init-config
+# Scan your LAN for WLED ESP32 devices
+cargo run --bin ac-rpm-led -- --discover-wled
+
+# Generate a clean config.toml
+cargo run --bin ac-rpm-led -- --init-config
+
+# Run with Assetto Corsa (auto-waits and auto-reconnects)
+cargo run --release --bin ac-rpm-led
+
+# Test on any OS (macOS/Linux/Windows) with simulated RPM
+cargo run --bin ac-rpm-led -- --simulate --console
+cargo run --bin ac-rpm-led -- --simulate --wled-host 192.168.1.50 --wled-leds 60 --smooth
 ```
 
-Or copy [`config.example.toml`](config.example.toml) to `config.toml` and set your ESP32 WLED IP address (`host = "192.168.x.x"`).
-
-### 3. Run
-
-With Assetto Corsa (Windows) using `config.toml`:
-
-```bash
-cargo run --release
-```
-
-Quick CLI overrides (no config file needed):
-
-```bash
-# Test with simulated RPM in the terminal (any OS)
-cargo run -- --simulate --console
-
-# Drive an ESP32 running WLED over UDP realtime with simulated RPM
-cargo run -- --simulate --wled-host 192.168.1.50 --wled-leds 60 --smooth
-
-# Drive an ESP32 running WLED over HTTP JSON API
-cargo run -- --wled-host 192.168.1.50 --wled-transport http
-```
-
-Run `cargo run -- --help` to see all CLI options.
+Run `cargo run --bin ac-rpm-led -- --help` for all CLI flags.
 
 ## Architecture
 
 ```text
 src/
-├── lib.rs                      # Library crate (reusable by CLI and future GUI)
-├── main.rs                     # CLI entry point (clap + config overrides)
-├── config.rs                   # Serializable AppConfig (TOML load/save)
+├── lib.rs                      # Core library crate shared by CLI and GUI
+├── main.rs                     # Headless CLI binary (`ac-rpm-led`)
+├── bin/
+│   └── ac-rpm-led-gui.rs       # Native desktop GUI binary (`ac-rpm-led-gui`)
+├── config.rs                   # Slim serializable AppConfig (TOML load/save)
 ├── color.rs                    # Rgb type, linear interpolation & brightness scaling
-├── mapper.rs                   # Dynamic percentage-based RPM zones & smooth gradients
+├── mapper.rs                   # Dynamic percentage-based RPM zones, gradients & hysteresis
 ├── engine.rs                   # Polling engine, deduplication, keepalive & EngineSnapshot
 ├── error.rs                    # Typed error hierarchy
 ├── telemetry/
-│   ├── mod.rs                  # TelemetryProvider trait & TelemetrySample
-│   ├── assetto_corsa.rs        # Windows shared memory reader (acpmf_physics + acpmf_static)
+│   ├── mod.rs                  # TelemetryProvider trait, TelemetrySample & GameStatus
+│   ├── assetto_corsa.rs        # Non-blocking Windows shared memory reader (physics + static + graphics)
 │   └── simulated.rs            # Simulated car telemetry for testing
 └── led/
     ├── mod.rs                  # LedProvider trait, LedConfig enum & factory
     ├── console.rs              # Stdout debug provider
+    ├── discovery.rs            # mDNS auto-discovery for WLED ESP32 devices
     └── wled.rs                 # ESP32 WLED provider (UDP DRGB/DNRGB + HTTP JSON API)
 ```
 
@@ -83,11 +80,11 @@ src/
 
 - [x] Structured Rust rewrite with modular telemetry & LED traits
 - [x] Dynamic car rev limiter extraction (`acpmf_static` + `acpmf_physics`)
-- [x] Automatic wait-for-game startup detection
-- [x] ESP32 WLED provider (UDP Realtime + HTTP JSON API)
-- [x] TOML configuration for colors, percentage zones, and smooth gradients
+- [x] Non-blocking game auto-detection & session reconnection (`acpmf_graphics`)
+- [x] Downward RPM hysteresis to eliminate rev-limiter flicker
+- [x] ESP32 WLED provider (UDP Realtime + HTTP JSON API) + mDNS auto-discovery
+- [x] Slim TOML configuration + native desktop GUI (`eframe` / `egui`)
 - [ ] Additional LED providers (OpenRGB, Philips Hue, Serial/USB, MQTT, Zled)
-- [ ] Desktop GUI for live RPM preview and editing colors/thresholds interactively
 
 ## Credits
 
