@@ -8,10 +8,11 @@ A modular Rust application (CLI + native desktop GUI) that reads **Assetto Corsa
 - **Dynamic per-car rev limiter** — Automatically reads `currentMaxRpm` (`Local\acpmf_physics`), `maxRpm` / `carModel` / `track` (`Local\acpmf_static`), and session status (`Local\acpmf_graphics`). No manual car configuration required.
 - **Anti-flicker rev-limiter hysteresis** — Downward hysteresis margin (default `1.5%`) prevents rapid color flickering when the engine bounces on the rev limiter while keeping upshift transitions instantaneous.
 - **ESP32 WLED support + LAN auto-discovery** — Supports both:
-  - **UDP Realtime (`DRGB` / `DNRGB`, port `21324`)** with automatic keepalive for ultra-low-latency updates and optional smooth gradients.
+  - **UDP Realtime (`DRGB` / `DNRGB`, port `21324`)** with automatic keepalive, per-LED **progressive shift-light bars** (`solid`, `left_to_right`, `edges_to_center` F1/GT3 style), and optional smooth gradients.
   - **HTTP JSON API (`POST /json/state`, port `80`)** for controlling a specific WLED segment directly.
   - **mDNS auto-discovery (`_wled._tcp.local.`)** to find your ESP32 IP automatically from the GUI or CLI (`--discover-wled`).
-- **Native Desktop GUI (`egui` / `eframe`)** — Live RPM & color preview, auto-detected car/limiter display, WLED IP + mDNS scan button, interactive percentage sliders, color pickers, hysteresis slider, and one-click `config.toml` saving.
+- **Native Desktop GUI (`egui` / `eframe`)** — Live virtual LED strip preview, zone spectrum bar, auto-detected car/limiter display, WLED IP + mDNS scan, brightness/LED count/port/polling controls, interactive percentage sliders, color pickers, hysteresis slider, and one-click `config.toml` saving.
+- **Automated tag releases** — Pushing a version tag (`v*`, e.g. `git tag v0.2.0 && git push --tags`) runs tests + clippy and publishes prebuilt binaries for Windows, macOS, and Linux via GitHub Actions.
 - **Extensible LED architecture** — Built around the `LedProvider` trait (`src/led/mod.rs`), ready for future backends (OpenRGB, Philips Hue, Serial/Arduino, MQTT, Zled, etc.).
 
 ## Quick Start
