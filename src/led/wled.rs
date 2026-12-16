@@ -165,14 +165,23 @@ impl WledProvider {
     /// to chunked `DNRGB` (protocol 4) for larger strips.
     pub fn encode_udp_packets(color: Rgb, led_count: u16, timeout_secs: u8) -> Vec<Vec<u8>> {
         let count = usize::from(led_count.max(1));
-        let rgb = color.as_array();
+        let frame = vec![color; count];
+        Self::encode_udp_frame(&frame, timeout_secs)
+    }
+
+    /// Encodes an arbitrary per-LED RGB frame into one or more WLED UDP realtime packets.
+    pub fn encode_udp_frame(frame: &[Rgb], timeout_secs: u8) -> Vec<Vec<u8>> {
+        let count = frame.len();
+        if count == 0 {
+            return Vec::new();
+        }
 
         if count <= DRGB_MAX_LEDS {
             let mut packet = Vec::with_capacity(2 + count * 3);
             packet.push(PROTOCOL_DRGB);
             packet.push(timeout_secs);
-            for _ in 0..count {
-                packet.extend_from_slice(&rgb);
+            for pixel in frame {
+                packet.extend_from_slice(&pixel.as_array());
             }
             return vec![packet];
         }
@@ -180,17 +189,17 @@ impl WledProvider {
         let mut packets = Vec::new();
         let mut start = 0usize;
         while start < count {
-            let chunk_len = (count - start).min(DNRGB_MAX_LEDS);
-            let mut packet = Vec::with_capacity(4 + chunk_len * 3);
+            let chunk = &frame[start..(start + DNRGB_MAX_LEDS).min(count)];
+            let mut packet = Vec::with_capacity(4 + chunk.len() * 3);
             packet.push(PROTOCOL_DNRGB);
             packet.push(timeout_secs);
             let start_u16 = start as u16;
             packet.extend_from_slice(&start_u16.to_be_bytes());
-            for _ in 0..chunk_len {
-                packet.extend_from_slice(&rgb);
+            for pixel in chunk {
+                packet.extend_from_slice(&pixel.as_array());
             }
             packets.push(packet);
-            start += chunk_len;
+            start += chunk.len();
         }
         packets
     }
@@ -214,6 +223,37 @@ impl WledProvider {
 impl LedProvider for WledProvider {
     fn name(&self) -> &str {
         &self.display_name
+    }
+
+    fn addressable_led_count(&self) -> Option<usize> {
+        match self.config.transport {
+            WledTransport::Udp => Some(usize::from(self.config.led_count.max(1))),
+            WledTransport::Http => None,
+        }
+    }
+
+    fn set_frame(&mut self, frame: &[Rgb]) -> Result<(), LedError> {
+        match &self.client {
+            TransportClient::Udp { socket, target } => {
+                let scaled: Vec<Rgb> = frame
+                    .iter()
+                    .map(|c| c.scale_brightness(self.config.brightness))
+                    .collect();
+                let packets = Self::encode_udp_frame(&scaled, self.config.udp_timeout_secs);
+                for packet in packets {
+                    socket.send_to(&packet, target)?;
+                }
+                Ok(())
+            }
+            TransportClient::Http { .. } => {
+                let color = frame
+                    .iter()
+                    .copied()
+                    .rfind(|&c| c != Rgb::OFF)
+                    .unwrap_or(Rgb::OFF);
+                self.set_color(color)
+            }
+        }
     }
 
     fn set_color(&mut self, color: Rgb) -> Result<(), LedError> {

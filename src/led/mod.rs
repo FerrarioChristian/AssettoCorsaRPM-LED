@@ -18,7 +18,24 @@ pub trait LedProvider {
     /// Sends a solid color update to the LED controller.
     fn set_color(&mut self, color: Rgb) -> Result<(), LedError>;
 
-    /// Optional interval at which the current color should be re-sent even if unchanged
+    /// Number of addressable LEDs supported by this provider, or `None` for single-color devices.
+    fn addressable_led_count(&self) -> Option<usize> {
+        None
+    }
+
+    /// Sends a per-LED RGB frame (used for progressive shift-light bars on addressable strips).
+    ///
+    /// Providers that only support a single color fall back to `set_color` automatically.
+    fn set_frame(&mut self, frame: &[Rgb]) -> Result<(), LedError> {
+        let fallback = frame
+            .iter()
+            .copied()
+            .rfind(|&c| c != Rgb::OFF)
+            .unwrap_or(Rgb::OFF);
+        self.set_color(fallback)
+    }
+
+    /// Optional interval at which the current color/frame should be re-sent even if unchanged
     /// (for example, to prevent UDP realtime streams like WLED DRGB from timing out).
     fn keepalive_interval(&self) -> Option<Duration> {
         None
@@ -37,6 +54,14 @@ impl<L: LedProvider + ?Sized> LedProvider for Box<L> {
 
     fn set_color(&mut self, color: Rgb) -> Result<(), LedError> {
         (**self).set_color(color)
+    }
+
+    fn addressable_led_count(&self) -> Option<usize> {
+        (**self).addressable_led_count()
+    }
+
+    fn set_frame(&mut self, frame: &[Rgb]) -> Result<(), LedError> {
+        (**self).set_frame(frame)
     }
 
     fn keepalive_interval(&self) -> Option<Duration> {

@@ -7,7 +7,7 @@ use serde::Serialize;
 use crate::color::Rgb;
 use crate::error::{AppError, TelemetryError};
 use crate::led::LedProvider;
-use crate::mapper::{MappedRpm, RpmMapper};
+use crate::mapper::{MappedRpm, RpmMapper, StripLayout};
 use crate::telemetry::{GameStatus, TelemetryProvider, TelemetrySample};
 
 /// Default polling interval matching the original `time.sleep(0.02)` loop.
@@ -111,6 +111,7 @@ pub struct RpmLedEngine<T, L> {
     announced_waiting: bool,
     last_zone_index: Option<usize>,
     last_color: Option<Rgb>,
+    last_frame: Option<Vec<Rgb>>,
     last_sent_at: Option<Instant>,
     last_car: Option<(Option<String>, u32)>,
 }
@@ -130,6 +131,7 @@ where
             announced_waiting: false,
             last_zone_index: None,
             last_color: None,
+            last_frame: None,
             last_sent_at: None,
             last_car: None,
         }
@@ -140,11 +142,12 @@ where
     }
 
     /// Replaces the RPM mapper at runtime (for example, when settings change in the GUI).
-    /// Resets the cached color so the next tick immediately reflects the updated mapping.
+    /// Resets the cached color/frame so the next tick immediately reflects the updated mapping.
     pub fn set_mapper(&mut self, mapper: RpmMapper) {
         self.mapper = mapper.normalized();
         self.last_zone_index = None;
         self.last_color = None;
+        self.last_frame = None;
     }
 
     pub fn set_poll_interval(&mut self, poll_interval: Duration) {
@@ -170,6 +173,7 @@ where
                 self.announced_waiting = true;
                 self.last_zone_index = None;
                 self.last_color = None;
+                self.last_frame = None;
                 self.last_sent_at = None;
                 self.last_car = None;
                 return Ok(EngineTick::WaitingForGame { just_disconnected });
@@ -204,9 +208,31 @@ where
             _ => false,
         };
 
-        let led_sent = if color_changed || keepalive_due {
+        let led_sent = if self.mapper.strip_layout() != StripLayout::Solid {
+            if let Some(led_count) = self.led.addressable_led_count() {
+                let frame = self.mapper.render_strip(&mapped, led_count);
+                let frame_changed = self.last_frame.as_ref() != Some(&frame);
+                if frame_changed || keepalive_due {
+                    self.led.set_frame(&frame)?;
+                    self.last_frame = Some(frame);
+                    self.last_color = Some(mapped.color);
+                    self.last_sent_at = Some(now);
+                    true
+                } else {
+                    false
+                }
+            } else if color_changed || keepalive_due {
+                self.led.set_color(mapped.color)?;
+                self.last_color = Some(mapped.color);
+                self.last_sent_at = Some(now);
+                true
+            } else {
+                false
+            }
+        } else if color_changed || keepalive_due {
             self.led.set_color(mapped.color)?;
             self.last_color = Some(mapped.color);
+            self.last_frame = None;
             self.last_sent_at = Some(now);
             true
         } else {

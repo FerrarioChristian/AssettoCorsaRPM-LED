@@ -28,6 +28,12 @@ udp_timeout_secs = 2
 http_timeout_ms = 500
 
 [rpm]
+# Strip layout: "solid", "left_to_right" (progressive bar), or "edges_to_center" (F1/GT3 style)
+strip_layout = "solid"
+# RPM ratio where progressive bars start lighting LEDs (0.50 = 50% of max RPM)
+bar_start_ratio = 0.5
+# Set to true if your LED strip is mounted right-to-left
+reverse_strip = false
 # Set to true to smoothly interpolate colors between zones (great with WLED UDP!)
 smooth_gradient = false
 # Downward hysteresis margin (0.015 = 1.5% of max RPM) to prevent rev-limiter flickering

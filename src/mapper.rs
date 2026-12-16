@@ -9,6 +9,22 @@ pub const DEFAULT_FALLBACK_MAX_RPM: u32 = 7_000;
 /// when the engine bounces on the rev limiter or hovers near a zone boundary.
 pub const DEFAULT_HYSTERESIS_RATIO: f32 = 0.015;
 
+/// Default RPM ratio where the progressive bar starts lighting up (50% of max RPM).
+pub const DEFAULT_BAR_START_RATIO: f32 = 0.50;
+
+/// Visual layout mode for addressable LED strips (WLED UDP & GUI preview).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StripLayout {
+    /// Entire strip displays a single unified color.
+    #[default]
+    Solid,
+    /// Progressive shift-light bar filling from left to right.
+    LeftToRight,
+    /// Symmetric F1/GT3-style bar filling from both outer edges toward the center.
+    EdgesToCenter,
+}
+
 /// A single percentage-based RPM zone.
 ///
 /// `min_ratio` is expressed as a fraction of the car's rev limiter (`0.0..=1.0+`),
@@ -42,9 +58,8 @@ pub struct MappedRpm {
 
 /// Maps engine RPM dynamically relative to the active car's rev limiter.
 ///
-/// Supports both discrete zones (classic shift-light steps) and optional smooth
-/// RGB interpolation between adjacent zones, with configurable downward hysteresis
-/// to prevent rev-limiter bounce flickering.
+/// Supports solid-color strips and addressable progressive bars (`LeftToRight`, `EdgesToCenter`),
+/// discrete zones or smooth RGB interpolation, and configurable downward hysteresis.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RpmMapper {
@@ -53,6 +68,12 @@ pub struct RpmMapper {
     fallback_max_rpm: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     max_rpm_override: Option<u32>,
+    /// Visual layout for addressable strips (`solid`, `left_to_right`, `edges_to_center`).
+    strip_layout: StripLayout,
+    /// RPM ratio (`0.0..=0.95`) where the progressive bar begins lighting up LEDs.
+    bar_start_ratio: f32,
+    /// Reverses the LED strip direction (useful if mounted right-to-left).
+    reverse_strip: bool,
     /// When enabled, smoothly interpolates colors between zones up to the final
     /// zone (keeping the top limiter zone crisp so hitting the rev limiter stands out).
     smooth_gradient: bool,
@@ -99,6 +120,9 @@ impl RpmMapper {
             zones: sorted,
             fallback_max_rpm: fallback_max_rpm.max(1),
             max_rpm_override: max_rpm_override.filter(|&v| v > 0),
+            strip_layout: StripLayout::Solid,
+            bar_start_ratio: DEFAULT_BAR_START_RATIO,
+            reverse_strip: false,
             smooth_gradient,
             hysteresis_ratio: if hysteresis_ratio.is_finite() {
                 hysteresis_ratio.clamp(0.0, 0.20)
@@ -136,6 +160,32 @@ impl RpmMapper {
         self.max_rpm_override
     }
 
+    pub fn strip_layout(&self) -> StripLayout {
+        self.strip_layout
+    }
+
+    pub fn set_strip_layout(&mut self, layout: StripLayout) {
+        self.strip_layout = layout;
+    }
+
+    pub fn bar_start_ratio(&self) -> f32 {
+        self.bar_start_ratio
+    }
+
+    pub fn set_bar_start_ratio(&mut self, ratio: f32) {
+        if ratio.is_finite() {
+            self.bar_start_ratio = ratio.clamp(0.0, 0.95);
+        }
+    }
+
+    pub fn reverse_strip(&self) -> bool {
+        self.reverse_strip
+    }
+
+    pub fn set_reverse_strip(&mut self, reversed: bool) {
+        self.reverse_strip = reversed;
+    }
+
     pub fn smooth_gradient(&self) -> bool {
         self.smooth_gradient
     }
@@ -154,15 +204,51 @@ impl RpmMapper {
         }
     }
 
-    /// Ensures internal invariants (non-empty sorted zones, non-zero fallback) after deserialization.
-    pub fn normalized(self) -> Self {
-        Self::with_hysteresis(
-            self.zones,
-            self.fallback_max_rpm,
-            self.max_rpm_override,
-            self.smooth_gradient,
-            self.hysteresis_ratio,
-        )
+    /// Ensures internal invariants (non-empty sorted zones, clamped ratios) after deserialization.
+    pub fn normalized(mut self) -> Self {
+        if self.zones.is_empty() {
+            self.zones = Self::default_zones();
+        }
+        self.zones
+            .sort_by(|a, b| a.min_ratio.total_cmp(&b.min_ratio));
+        self.fallback_max_rpm = self.fallback_max_rpm.max(1);
+        self.max_rpm_override = self.max_rpm_override.filter(|&v| v > 0);
+        self.bar_start_ratio = if self.bar_start_ratio.is_finite() {
+            self.bar_start_ratio.clamp(0.0, 0.95)
+        } else {
+            DEFAULT_BAR_START_RATIO
+        };
+        self.hysteresis_ratio = if self.hysteresis_ratio.is_finite() {
+            self.hysteresis_ratio.clamp(0.0, 0.20)
+        } else {
+            DEFAULT_HYSTERESIS_RATIO
+        };
+        self
+    }
+
+    /// Resolves the color for an arbitrary RPM ratio (`0.0..=1.0+`) without hysteresis.
+    pub fn color_for_ratio(&self, rpm_ratio: f32) -> Rgb {
+        let mut active_idx = 0;
+        for (idx, zone) in self.zones.iter().enumerate() {
+            if rpm_ratio >= zone.min_ratio {
+                active_idx = idx;
+            } else {
+                break;
+            }
+        }
+        self.resolve_zone_color(active_idx, rpm_ratio)
+    }
+
+    fn resolve_zone_color(&self, active_idx: usize, rpm_ratio: f32) -> Rgb {
+        let zone = &self.zones[active_idx];
+        if self.smooth_gradient && active_idx + 2 < self.zones.len() {
+            let next = &self.zones[active_idx + 1];
+            let span = (next.min_ratio - zone.min_ratio).max(f32::EPSILON);
+            let t = ((rpm_ratio - zone.min_ratio) / span).clamp(0.0, 1.0);
+            zone.color.lerp(next.color, t)
+        } else {
+            zone.color
+        }
     }
 
     /// Stateless mapping (without hysteresis memory from a previous tick).
@@ -171,10 +257,6 @@ impl RpmMapper {
     }
 
     /// Stateful mapping applying downward hysteresis relative to `previous_zone_index`.
-    ///
-    /// Moving UP into a higher zone happens immediately as soon as `rpm_ratio >= zone.min_ratio`.
-    /// Dropping DOWN out of the current zone requires `rpm_ratio < zone.min_ratio - hysteresis_ratio`,
-    /// eliminating rapid red/purple flickering when the engine bounces on the rev limiter.
     pub fn map_rpm_with_state(
         &self,
         rpm: u32,
@@ -199,10 +281,10 @@ impl RpmMapper {
 
         let active_idx = match previous_zone_index.filter(|&prev| prev < self.zones.len()) {
             Some(prev) if raw_idx < prev => {
-                // Only drop down past zones whose (min_ratio - hysteresis) we have fallen below.
                 let mut held = prev;
                 while held > raw_idx {
-                    let drop_threshold = (self.zones[held].min_ratio - self.hysteresis_ratio).max(0.0);
+                    let drop_threshold =
+                        (self.zones[held].min_ratio - self.hysteresis_ratio).max(0.0);
                     if rpm_ratio < drop_threshold {
                         held -= 1;
                     } else {
@@ -215,14 +297,7 @@ impl RpmMapper {
         };
 
         let zone = &self.zones[active_idx];
-        let color = if self.smooth_gradient && active_idx + 2 < self.zones.len() {
-            let next = &self.zones[active_idx + 1];
-            let span = (next.min_ratio - zone.min_ratio).max(f32::EPSILON);
-            let t = ((rpm_ratio - zone.min_ratio) / span).clamp(0.0, 1.0);
-            zone.color.lerp(next.color, t)
-        } else {
-            zone.color
-        };
+        let color = self.resolve_zone_color(active_idx, rpm_ratio);
 
         MappedRpm {
             zone_index: active_idx,
@@ -231,6 +306,67 @@ impl RpmMapper {
             rpm_ratio,
             effective_max_rpm,
         }
+    }
+
+    /// Renders a per-LED RGB frame for an addressable strip of `led_count` LEDs.
+    ///
+    /// - `Solid`: every LED gets `mapped.color`.
+    /// - `LeftToRight`: fills LEDs progressively from `bar_start_ratio` to the limiter zone;
+    ///   when hitting the top limiter zone, the entire strip turns the limiter color so the
+    ///   shift point is unmistakable.
+    /// - `EdgesToCenter`: fills symmetrically from both ends inward (F1/GT3 wheel style),
+    ///   turning full strip color at the limiter.
+    pub fn render_strip(&self, mapped: &MappedRpm, led_count: usize) -> Vec<Rgb> {
+        let count = led_count.max(1);
+        let at_limiter = self.zones.len() > 1 && mapped.zone_index + 1 == self.zones.len();
+
+        if self.strip_layout == StripLayout::Solid || at_limiter {
+            return vec![mapped.color; count];
+        }
+
+        let top_ratio = self
+            .zones
+            .last()
+            .map(|z| z.min_ratio)
+            .unwrap_or(1.0)
+            .max(self.bar_start_ratio + 0.05);
+
+        let progress =
+            ((mapped.rpm_ratio - self.bar_start_ratio) / (top_ratio - self.bar_start_ratio))
+                .clamp(0.0, 1.0);
+
+        let mut frame = vec![Rgb::OFF; count];
+
+        match self.strip_layout {
+            StripLayout::Solid => unreachable!(),
+            StripLayout::LeftToRight => {
+                let lit = (progress * count as f32).round() as usize;
+                for (idx, pixel) in frame.iter_mut().enumerate().take(lit.min(count)) {
+                    let led_pos = (idx as f32 + 0.5) / count as f32;
+                    let led_ratio =
+                        self.bar_start_ratio + led_pos * (top_ratio - self.bar_start_ratio);
+                    *pixel = self.color_for_ratio(led_ratio);
+                }
+            }
+            StripLayout::EdgesToCenter => {
+                let half = count.div_ceil(2);
+                let lit_half = (progress * half as f32).round() as usize;
+                for step in 0..lit_half.min(half) {
+                    let led_pos = (step as f32 + 0.5) / half as f32;
+                    let led_ratio =
+                        self.bar_start_ratio + led_pos * (top_ratio - self.bar_start_ratio);
+                    let col = self.color_for_ratio(led_ratio);
+                    frame[step] = col;
+                    frame[count - 1 - step] = col;
+                }
+            }
+        }
+
+        if self.reverse_strip {
+            frame.reverse();
+        }
+
+        frame
     }
 }
 
@@ -292,40 +428,64 @@ mod tests {
         ];
         let mapper = RpmMapper::new(zones, 10_000, None, true);
 
-        assert_eq!(mapper.map_rpm(4_000, Some(10_000)).color, Rgb::new(128, 128, 0));
+        assert_eq!(
+            mapper.map_rpm(4_000, Some(10_000)).color,
+            Rgb::new(128, 128, 0)
+        );
         assert_eq!(mapper.map_rpm(9_000, Some(10_000)).color, Rgb::RED);
         assert_eq!(mapper.map_rpm(9_900, Some(10_000)).color, Rgb::PURPLE);
     }
 
     #[test]
     fn hysteresis_prevents_limiter_bounce_flicker() {
-        // Limiter starts at 99% (9900 RPM on a 10,000 RPM car), hysteresis = 1.5% -> drops below 97.5% (9750 RPM)
-        let mapper = RpmMapper::with_hysteresis(
-            RpmMapper::default_zones(),
-            10_000,
-            None,
-            false,
-            0.015,
-        );
+        let mapper =
+            RpmMapper::with_hysteresis(RpmMapper::default_zones(), 10_000, None, false, 0.015);
 
-        // Hit limiter immediately at 99.2%
         let hit = mapper.map_rpm_with_state(9_920, Some(10_000), Some(4));
         assert_eq!(hit.color, Rgb::PURPLE);
         assert_eq!(hit.zone_index, 5);
 
-        // Engine bounces down to 98.0% on rev cut -> stays solid PURPLE (no red flicker!)
         let bounce = mapper.map_rpm_with_state(9_800, Some(10_000), Some(hit.zone_index));
         assert_eq!(bounce.color, Rgb::PURPLE);
         assert_eq!(bounce.zone_index, 5);
 
-        // Actual upshift drops RPM to 96.0% (< 97.5%) -> cleanly drops to RED
         let dropped = mapper.map_rpm_with_state(9_600, Some(10_000), Some(bounce.zone_index));
         assert_eq!(dropped.color, Rgb::RED);
         assert_eq!(dropped.zone_index, 4);
 
-        // Big upshift drops RPM to 75.0% -> drops all the way to GREEN
         let upshift = mapper.map_rpm_with_state(7_500, Some(10_000), Some(dropped.zone_index));
         assert_eq!(upshift.color, Rgb::GREEN);
         assert_eq!(upshift.zone_index, 0);
+    }
+
+    #[test]
+    fn renders_progressive_left_to_right_and_edges_to_center_frames() {
+        let mut mapper = RpmMapper::default();
+        mapper.set_strip_layout(StripLayout::LeftToRight);
+        mapper.set_bar_start_ratio(0.50);
+
+        // Below bar start -> all off
+        let low = mapper.map_rpm(4_000, Some(10_000));
+        assert_eq!(mapper.render_strip(&low, 10), vec![Rgb::OFF; 10]);
+
+        // Halfway through bar (~74.5%) -> ~5 LEDs lit on the left, right half off
+        let mid = mapper.map_rpm(7_450, Some(10_000));
+        let frame = mapper.render_strip(&mid, 10);
+        assert_eq!(frame.iter().filter(|&&c| c != Rgb::OFF).count(), 5);
+        assert_ne!(frame[0], Rgb::OFF);
+        assert_eq!(frame[9], Rgb::OFF);
+
+        // Limiter -> full strip solid purple
+        let lim = mapper.map_rpm(9_950, Some(10_000));
+        assert_eq!(mapper.render_strip(&lim, 10), vec![Rgb::PURPLE; 10]);
+
+        // EdgesToCenter -> outer edges lit symmetrically, middle off
+        mapper.set_strip_layout(StripLayout::EdgesToCenter);
+        let sym = mapper.render_strip(&mid, 10);
+        assert_ne!(sym[0], Rgb::OFF);
+        assert_ne!(sym[9], Rgb::OFF);
+        assert_eq!(sym[4], Rgb::OFF);
+        assert_eq!(sym[5], Rgb::OFF);
+        assert_eq!(sym[0], sym[9]);
     }
 }
