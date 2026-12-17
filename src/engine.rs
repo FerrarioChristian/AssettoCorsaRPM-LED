@@ -398,10 +398,11 @@ mod tests {
             MockStep::Data(8_500, Some(9_000), Some("car_b")),
         ]));
         let led = RecordingLed::new(None);
+        let discrete_mapper = RpmMapper::new(RpmMapper::default_zones(), 7_000, None, false);
         let mut engine = RpmLedEngine::new(
             telemetry,
             led,
-            RpmMapper::default(),
+            discrete_mapper,
             DEFAULT_POLL_INTERVAL,
         );
 
@@ -446,10 +447,11 @@ mod tests {
             MockStep::Data(7_000, Some(10_000), Some("car_b")),
         ]));
         let led = RecordingLed::new(None);
+        let discrete_mapper = RpmMapper::new(RpmMapper::default_zones(), 7_000, None, false);
         let mut engine = RpmLedEngine::new(
             telemetry,
             led,
-            RpmMapper::default(),
+            discrete_mapper,
             DEFAULT_POLL_INTERVAL,
         );
 
@@ -483,10 +485,11 @@ mod tests {
             MockStep::Data(3_200, Some(7_000), Some("car_a")),
         ]));
         let led = RecordingLed::new(Some(Duration::from_secs(1)));
+        let discrete_mapper = RpmMapper::new(RpmMapper::default_zones(), 7_000, None, false);
         let mut engine = RpmLedEngine::new(
             telemetry,
             led,
-            RpmMapper::default(),
+            discrete_mapper,
             DEFAULT_POLL_INTERVAL,
         );
 
@@ -513,10 +516,11 @@ mod tests {
             MockStep::Data(3_000, Some(7_000), Some("car_a")),
         ]));
         let led = RecordingLed::new(None);
+        let discrete_mapper = RpmMapper::new(RpmMapper::default_zones(), 7_000, None, false);
         let mut engine = RpmLedEngine::new(
             telemetry,
             led,
-            RpmMapper::default(),
+            discrete_mapper,
             Duration::from_millis(1),
         );
 

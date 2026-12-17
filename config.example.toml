@@ -35,7 +35,7 @@ bar_start_ratio = 0.5
 # Set to true if your LED strip is mounted right-to-left
 reverse_strip = false
 # Set to true to smoothly interpolate colors between zones (great with WLED UDP!)
-smooth_gradient = false
+smooth_gradient = true
 # Downward hysteresis margin (0.015 = 1.5% of max RPM) to prevent rev-limiter flickering
 hysteresis_ratio = 0.015
 

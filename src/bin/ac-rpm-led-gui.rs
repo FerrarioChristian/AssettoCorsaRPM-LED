@@ -197,7 +197,7 @@ fn configure_theme(ctx: &egui::Context) {
     visuals.window_fill = BG_CARD;
     visuals.extreme_bg_color = egui::Color32::from_rgb(14, 16, 21);
     visuals.widgets.noninteractive.bg_fill = BG_CARD;
-    visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0, BORDER_CARD);
+    visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0_f32, BORDER_CARD);
     visuals.widgets.inactive.bg_fill = egui::Color32::from_rgb(33, 38, 48);
     visuals.widgets.hovered.bg_fill = egui::Color32::from_rgb(44, 51, 65);
     visuals.widgets.active.bg_fill = egui::Color32::from_rgb(56, 66, 84);
@@ -213,7 +213,7 @@ fn configure_theme(ctx: &egui::Context) {
 fn card_frame() -> egui::Frame {
     egui::Frame::new()
         .fill(BG_CARD)
-        .stroke(egui::Stroke::new(1.0, BORDER_CARD))
+        .stroke(egui::Stroke::new(1.0_f32, BORDER_CARD))
         .corner_radius(egui::CornerRadius::same(10))
         .inner_margin(egui::Margin::same(14))
 }
@@ -387,7 +387,7 @@ impl eframe::App for RpmLedGuiApp {
             .frame(
                 egui::Frame::new()
                     .fill(BG_CARD)
-                    .stroke(egui::Stroke::new(1.0, BORDER_CARD))
+                    .stroke(egui::Stroke::new(1.0_f32, BORDER_CARD))
                     .inner_margin(egui::Margin::symmetric(16, 10)),
             )
             .show(ctx, |ui| {
@@ -415,7 +415,7 @@ impl eframe::App for RpmLedGuiApp {
                     if let Some(err) = &state.last_error {
                         egui::Frame::new()
                             .fill(egui::Color32::from_rgb(60, 24, 28))
-                            .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(160, 55, 65)))
+                            .stroke(egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(160, 55, 65)))
                             .corner_radius(egui::CornerRadius::same(8))
                             .inner_margin(egui::Margin::symmetric(12, 8))
                             .show(ui, |ui| {
@@ -480,7 +480,7 @@ impl RpmLedGuiApp {
 
             egui::Frame::new()
                 .fill(badge_color.gamma_multiply(0.18))
-                .stroke(egui::Stroke::new(1.0, badge_color.gamma_multiply(0.6)))
+                .stroke(egui::Stroke::new(1.0_f32, badge_color.gamma_multiply(0.6)))
                 .corner_radius(egui::CornerRadius::same(12))
                 .inner_margin(egui::Margin::symmetric(9, 3))
                 .show(ui, |ui| {
@@ -1061,7 +1061,7 @@ impl RpmLedGuiApp {
 fn stat_pill(ui: &mut egui::Ui, label: &str, value: &str) {
     egui::Frame::new()
         .fill(egui::Color32::from_rgb(31, 35, 45))
-        .stroke(egui::Stroke::new(1.0, BORDER_CARD))
+        .stroke(egui::Stroke::new(1.0_f32, BORDER_CARD))
         .corner_radius(egui::CornerRadius::same(6))
         .inner_margin(egui::Margin::symmetric(8, 3))
         .show(ui, |ui| {
@@ -1083,7 +1083,7 @@ fn render_led_strip_preview(ui: &mut egui::Ui, frame: &[Rgb], brightness: u8) {
     painter.rect_stroke(
         rect,
         8.0,
-        egui::Stroke::new(1.0, BORDER_CARD),
+        egui::Stroke::new(1.0_f32, BORDER_CARD),
         egui::StrokeKind::Inside,
     );
 
@@ -1135,7 +1135,7 @@ fn render_zone_spectrum(ui: &mut egui::Ui, mapper: &RpmMapper, live_ratio: Optio
     painter.rect_stroke(
         rect,
         3.0,
-        egui::Stroke::new(1.0, BORDER_CARD),
+        egui::Stroke::new(1.0_f32, BORDER_CARD),
         egui::StrokeKind::Inside,
     );
 
@@ -1146,7 +1146,7 @@ fn render_zone_spectrum(ui: &mut egui::Ui, mapper: &RpmMapper, live_ratio: Optio
                 egui::pos2(x, rect.top() - 2.0),
                 egui::pos2(x, rect.bottom() + 2.0),
             ],
-            egui::Stroke::new(2.5, egui::Color32::WHITE),
+            egui::Stroke::new(2.5_f32, egui::Color32::WHITE),
         );
     }
 }

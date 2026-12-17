@@ -376,7 +376,7 @@ impl Default for RpmMapper {
             Self::default_zones(),
             DEFAULT_FALLBACK_MAX_RPM,
             None,
-            false,
+            true,
             DEFAULT_HYSTERESIS_RATIO,
         )
     }
@@ -388,7 +388,12 @@ mod tests {
 
     #[test]
     fn scales_zones_dynamically_for_different_cars() {
-        let mapper = RpmMapper::default();
+        let mapper = RpmMapper::new(
+            RpmMapper::default_zones(),
+            DEFAULT_FALLBACK_MAX_RPM,
+            None,
+            false,
+        );
 
         assert_eq!(mapper.map_rpm(4_500, Some(6_000)).color, Rgb::GREEN);
         assert_eq!(mapper.map_rpm(5_100, Some(6_000)).color, Rgb::YELLOW_GREEN);
