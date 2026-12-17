@@ -116,6 +116,6 @@ mod tests {
         );
         assert_eq!(cfg.rpm.zones().len(), 6);
         assert!((cfg.rpm.hysteresis_ratio() - DEFAULT_HYSTERESIS_RATIO).abs() < f32::EPSILON);
-        assert_eq!(cfg.rpm.zones().last().unwrap().color, Rgb::PURPLE);
+        assert_eq!(cfg.rpm.zones().last().unwrap().color, Rgb::BLUE);
     }
 }

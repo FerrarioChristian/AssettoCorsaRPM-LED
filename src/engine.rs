@@ -197,9 +197,9 @@ where
             self.last_zone_index = None;
         }
 
-        let mapped = self
-            .mapper
-            .map_rpm_with_state(sample.rpm, sample.max_rpm, self.last_zone_index);
+        let mapped =
+            self.mapper
+                .map_rpm_with_state(sample.rpm, sample.max_rpm, self.last_zone_index);
         self.last_zone_index = Some(mapped.zone_index);
 
         let color_changed = self.last_color != Some(mapped.color);
@@ -399,12 +399,7 @@ mod tests {
         ]));
         let led = RecordingLed::new(None);
         let discrete_mapper = RpmMapper::new(RpmMapper::default_zones(), 7_000, None, false);
-        let mut engine = RpmLedEngine::new(
-            telemetry,
-            led,
-            discrete_mapper,
-            DEFAULT_POLL_INTERVAL,
-        );
+        let mut engine = RpmLedEngine::new(telemetry, led, discrete_mapper, DEFAULT_POLL_INTERVAL);
 
         let now = Instant::now();
         assert!(matches!(
@@ -441,19 +436,14 @@ mod tests {
     fn deduplicates_colors_and_detects_car_limiter_changes() {
         let telemetry = MockTelemetry(VecDeque::from([
             MockStep::Data(3_000, Some(7_000), Some("car_a")),
+            MockStep::Data(4_000, Some(7_000), Some("car_a")),
             MockStep::Data(4_500, Some(7_000), Some("car_a")),
-            MockStep::Data(6_000, Some(7_000), Some("car_a")),
             MockStep::Data(6_950, Some(7_000), Some("car_a")),
-            MockStep::Data(7_000, Some(10_000), Some("car_b")),
+            MockStep::Data(5_000, Some(10_000), Some("car_b")),
         ]));
         let led = RecordingLed::new(None);
         let discrete_mapper = RpmMapper::new(RpmMapper::default_zones(), 7_000, None, false);
-        let mut engine = RpmLedEngine::new(
-            telemetry,
-            led,
-            discrete_mapper,
-            DEFAULT_POLL_INTERVAL,
-        );
+        let mut engine = RpmLedEngine::new(telemetry, led, discrete_mapper, DEFAULT_POLL_INTERVAL);
 
         let now = Instant::now();
         let reports: Vec<TickReport> = (0..5)
@@ -473,7 +463,7 @@ mod tests {
         );
         assert_eq!(
             engine.led.sent,
-            vec![Rgb::GREEN, Rgb::YELLOW_GREEN, Rgb::PURPLE, Rgb::GREEN]
+            vec![Rgb::GREEN, Rgb::YELLOW_GREEN, Rgb::BLUE, Rgb::GREEN]
         );
     }
 
@@ -486,12 +476,7 @@ mod tests {
         ]));
         let led = RecordingLed::new(Some(Duration::from_secs(1)));
         let discrete_mapper = RpmMapper::new(RpmMapper::default_zones(), 7_000, None, false);
-        let mut engine = RpmLedEngine::new(
-            telemetry,
-            led,
-            discrete_mapper,
-            DEFAULT_POLL_INTERVAL,
-        );
+        let mut engine = RpmLedEngine::new(telemetry, led, discrete_mapper, DEFAULT_POLL_INTERVAL);
 
         let t0 = Instant::now();
         let unwrap_sample = |t: EngineTick| match t {
@@ -517,12 +502,8 @@ mod tests {
         ]));
         let led = RecordingLed::new(None);
         let discrete_mapper = RpmMapper::new(RpmMapper::default_zones(), 7_000, None, false);
-        let mut engine = RpmLedEngine::new(
-            telemetry,
-            led,
-            discrete_mapper,
-            Duration::from_millis(1),
-        );
+        let mut engine =
+            RpmLedEngine::new(telemetry, led, discrete_mapper, Duration::from_millis(1));
 
         let first = engine.tick().unwrap();
         assert_eq!(first.snapshot().active_color, Rgb::GREEN);

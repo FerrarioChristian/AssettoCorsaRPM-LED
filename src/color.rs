@@ -16,7 +16,7 @@ impl Rgb {
     pub const LIME_YELLOW: Self = Self::new(200, 255, 0);
     pub const YELLOW: Self = Self::new(255, 255, 0);
     pub const RED: Self = Self::new(255, 0, 0);
-    pub const PURPLE: Self = Self::new(128, 0, 128);
+    pub const BLUE: Self = Self::new(0, 0, 255);
     pub const OFF: Self = Self::new(0, 0, 0);
 
     pub const fn new(r: u8, g: u8, b: u8) -> Self {
@@ -86,8 +86,14 @@ mod tests {
 
     #[test]
     fn scales_brightness_accurately() {
-        assert_eq!(Rgb::new(255, 128, 0).scale_brightness(255), Rgb::new(255, 128, 0));
+        assert_eq!(
+            Rgb::new(255, 128, 0).scale_brightness(255),
+            Rgb::new(255, 128, 0)
+        );
         assert_eq!(Rgb::new(255, 128, 0).scale_brightness(0), Rgb::OFF);
-        assert_eq!(Rgb::new(200, 100, 50).scale_brightness(128), Rgb::new(100, 50, 25));
+        assert_eq!(
+            Rgb::new(200, 100, 50).scale_brightness(128),
+            Rgb::new(100, 50, 25)
+        );
     }
 }

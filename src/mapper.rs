@@ -7,7 +7,7 @@ pub const DEFAULT_FALLBACK_MAX_RPM: u32 = 7_000;
 
 /// Default downward hysteresis ratio (1.5% of max RPM) to prevent rapid color flickering
 /// when the engine bounces on the rev limiter or hovers near a zone boundary.
-pub const DEFAULT_HYSTERESIS_RATIO: f32 = 0.015;
+pub const DEFAULT_HYSTERESIS_RATIO: f32 = 0.02;
 
 /// Default RPM ratio where the progressive bar starts lighting up (50% of max RPM).
 pub const DEFAULT_BAR_START_RATIO: f32 = 0.50;
@@ -136,11 +136,11 @@ impl RpmMapper {
     pub fn default_zones() -> Vec<RpmZone> {
         vec![
             RpmZone::new("cruising", 0.00, Rgb::GREEN),
-            RpmZone::new("early-shift", 0.85, Rgb::YELLOW_GREEN),
-            RpmZone::new("mid-shift", 0.90, Rgb::LIME_YELLOW),
-            RpmZone::new("late-shift", 0.92, Rgb::YELLOW),
-            RpmZone::new("redline", 0.95, Rgb::RED),
-            RpmZone::new("limiter", 0.99, Rgb::PURPLE),
+            RpmZone::new("early-shift", 0.60, Rgb::YELLOW_GREEN),
+            RpmZone::new("mid-shift", 0.70, Rgb::LIME_YELLOW),
+            RpmZone::new("late-shift", 0.77, Rgb::YELLOW),
+            RpmZone::new("redline", 0.85, Rgb::RED),
+            RpmZone::new("limiter", 0.92, Rgb::BLUE),
         ]
     }
 
@@ -331,9 +331,9 @@ impl RpmMapper {
             .unwrap_or(1.0)
             .max(self.bar_start_ratio + 0.05);
 
-        let progress =
-            ((mapped.rpm_ratio - self.bar_start_ratio) / (top_ratio - self.bar_start_ratio))
-                .clamp(0.0, 1.0);
+        let progress = ((mapped.rpm_ratio - self.bar_start_ratio)
+            / (top_ratio - self.bar_start_ratio))
+            .clamp(0.0, 1.0);
 
         let mut frame = vec![Rgb::OFF; count];
 
@@ -395,17 +395,20 @@ mod tests {
             false,
         );
 
-        assert_eq!(mapper.map_rpm(4_500, Some(6_000)).color, Rgb::GREEN);
-        assert_eq!(mapper.map_rpm(5_100, Some(6_000)).color, Rgb::YELLOW_GREEN);
-        assert_eq!(mapper.map_rpm(5_700, Some(6_000)).color, Rgb::RED);
-        assert_eq!(mapper.map_rpm(5_950, Some(6_000)).color, Rgb::PURPLE);
+        assert_eq!(mapper.map_rpm(3_000, Some(6_000)).color, Rgb::GREEN);
+        assert_eq!(mapper.map_rpm(3_800, Some(6_000)).color, Rgb::YELLOW_GREEN);
+        assert_eq!(mapper.map_rpm(5_200, Some(6_000)).color, Rgb::RED);
+        assert_eq!(mapper.map_rpm(5_700, Some(6_000)).color, Rgb::BLUE);
 
-        assert_eq!(mapper.map_rpm(9_500, Some(12_000)).color, Rgb::GREEN);
-        assert_eq!(mapper.map_rpm(10_200, Some(12_000)).color, Rgb::YELLOW_GREEN);
-        assert_eq!(mapper.map_rpm(10_800, Some(12_000)).color, Rgb::LIME_YELLOW);
-        assert_eq!(mapper.map_rpm(11_040, Some(12_000)).color, Rgb::YELLOW);
-        assert_eq!(mapper.map_rpm(11_400, Some(12_000)).color, Rgb::RED);
-        assert_eq!(mapper.map_rpm(11_900, Some(12_000)).color, Rgb::PURPLE);
+        assert_eq!(mapper.map_rpm(6_000, Some(12_000)).color, Rgb::GREEN);
+        assert_eq!(
+            mapper.map_rpm(7_200, Some(12_000)).color,
+            Rgb::YELLOW_GREEN
+        );
+        assert_eq!(mapper.map_rpm(8_400, Some(12_000)).color, Rgb::LIME_YELLOW);
+        assert_eq!(mapper.map_rpm(9_300, Some(12_000)).color, Rgb::YELLOW);
+        assert_eq!(mapper.map_rpm(10_500, Some(12_000)).color, Rgb::RED);
+        assert_eq!(mapper.map_rpm(11_400, Some(12_000)).color, Rgb::BLUE);
     }
 
     #[test]
@@ -413,13 +416,13 @@ mod tests {
         let mapper = RpmMapper::new(RpmMapper::default_zones(), 7_000, None, false);
         let mapped = mapper.map_rpm(6_950, None);
         assert_eq!(mapped.effective_max_rpm, 7_000);
-        assert_eq!(mapped.color, Rgb::PURPLE);
+        assert_eq!(mapped.color, Rgb::BLUE);
     }
 
     #[test]
     fn respects_manual_max_rpm_override() {
         let mapper = RpmMapper::new(RpmMapper::default_zones(), 7_000, Some(8_000), false);
-        let mapped = mapper.map_rpm(7_600, Some(9_500));
+        let mapped = mapper.map_rpm(7_000, Some(9_500));
         assert_eq!(mapped.effective_max_rpm, 8_000);
         assert_eq!(mapped.color, Rgb::RED);
     }
@@ -429,7 +432,7 @@ mod tests {
         let zones = vec![
             RpmZone::new("low", 0.0, Rgb::GREEN),
             RpmZone::new("high", 0.8, Rgb::RED),
-            RpmZone::new("limiter", 0.98, Rgb::PURPLE),
+            RpmZone::new("limiter", 0.98, Rgb::BLUE),
         ];
         let mapper = RpmMapper::new(zones, 10_000, None, true);
 
@@ -438,7 +441,7 @@ mod tests {
             Rgb::new(128, 128, 0)
         );
         assert_eq!(mapper.map_rpm(9_000, Some(10_000)).color, Rgb::RED);
-        assert_eq!(mapper.map_rpm(9_900, Some(10_000)).color, Rgb::PURPLE);
+        assert_eq!(mapper.map_rpm(9_900, Some(10_000)).color, Rgb::BLUE);
     }
 
     #[test]
@@ -446,19 +449,19 @@ mod tests {
         let mapper =
             RpmMapper::with_hysteresis(RpmMapper::default_zones(), 10_000, None, false, 0.015);
 
-        let hit = mapper.map_rpm_with_state(9_920, Some(10_000), Some(4));
-        assert_eq!(hit.color, Rgb::PURPLE);
+        let hit = mapper.map_rpm_with_state(9_250, Some(10_000), Some(4));
+        assert_eq!(hit.color, Rgb::BLUE);
         assert_eq!(hit.zone_index, 5);
 
-        let bounce = mapper.map_rpm_with_state(9_800, Some(10_000), Some(hit.zone_index));
-        assert_eq!(bounce.color, Rgb::PURPLE);
+        let bounce = mapper.map_rpm_with_state(9_100, Some(10_000), Some(hit.zone_index));
+        assert_eq!(bounce.color, Rgb::BLUE);
         assert_eq!(bounce.zone_index, 5);
 
-        let dropped = mapper.map_rpm_with_state(9_600, Some(10_000), Some(bounce.zone_index));
+        let dropped = mapper.map_rpm_with_state(8_900, Some(10_000), Some(bounce.zone_index));
         assert_eq!(dropped.color, Rgb::RED);
         assert_eq!(dropped.zone_index, 4);
 
-        let upshift = mapper.map_rpm_with_state(7_500, Some(10_000), Some(dropped.zone_index));
+        let upshift = mapper.map_rpm_with_state(5_000, Some(10_000), Some(dropped.zone_index));
         assert_eq!(upshift.color, Rgb::GREEN);
         assert_eq!(upshift.zone_index, 0);
     }
@@ -473,16 +476,16 @@ mod tests {
         let low = mapper.map_rpm(4_000, Some(10_000));
         assert_eq!(mapper.render_strip(&low, 10), vec![Rgb::OFF; 10]);
 
-        // Halfway through bar (~74.5%) -> ~5 LEDs lit on the left, right half off
-        let mid = mapper.map_rpm(7_450, Some(10_000));
+        // Halfway through bar (0.50..0.92 -> 0.71) -> 5 LEDs lit on the left, right half off
+        let mid = mapper.map_rpm(7_100, Some(10_000));
         let frame = mapper.render_strip(&mid, 10);
         assert_eq!(frame.iter().filter(|&&c| c != Rgb::OFF).count(), 5);
         assert_ne!(frame[0], Rgb::OFF);
         assert_eq!(frame[9], Rgb::OFF);
 
-        // Limiter -> full strip solid purple
+        // Limiter -> full strip solid BLUE
         let lim = mapper.map_rpm(9_950, Some(10_000));
-        assert_eq!(mapper.render_strip(&lim, 10), vec![Rgb::PURPLE; 10]);
+        assert_eq!(mapper.render_strip(&lim, 10), vec![Rgb::BLUE; 10]);
 
         // EdgesToCenter -> outer edges lit symmetrically, middle off
         mapper.set_strip_layout(StripLayout::EdgesToCenter);

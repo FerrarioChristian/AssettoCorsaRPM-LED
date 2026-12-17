@@ -108,14 +108,8 @@ struct WledSegmentPayload {
 }
 
 enum TransportClient {
-    Udp {
-        socket: UdpSocket,
-        target: String,
-    },
-    Http {
-        agent: ureq::Agent,
-        url: String,
-    },
+    Udp { socket: UdpSocket, target: String },
+    Http { agent: ureq::Agent, url: String },
 }
 
 /// Controls an ESP32 LED strip running WLED via UDP Realtime or HTTP JSON API.
@@ -373,13 +367,13 @@ mod tests {
         let mut provider = WledProvider::new(cfg).unwrap();
         assert_eq!(provider.keepalive_interval(), Some(Duration::from_secs(1)));
 
-        provider.set_color(Rgb::PURPLE).unwrap();
+        provider.set_color(Rgb::BLUE).unwrap();
 
         let mut buf = [0u8; 64];
         let (len, _) = receiver.recv_from(&mut buf).unwrap();
         assert_eq!(
             &buf[..len],
-            &[PROTOCOL_DRGB, 2, 128, 0, 128, 128, 0, 128, 128, 0, 128]
+            &[PROTOCOL_DRGB, 2, 0, 0, 255, 0, 0, 255, 0, 0, 255]
         );
     }
 

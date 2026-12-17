@@ -249,10 +249,7 @@ impl RpmLedGuiApp {
             LedConfig::Wled(w) => (true, w.clone()),
             LedConfig::Console => (false, WledConfig::default()),
         };
-        let port_text = wled_draft
-            .port
-            .map(|p| p.to_string())
-            .unwrap_or_default();
+        let port_text = wled_draft.port.map(|p| p.to_string()).unwrap_or_default();
 
         let telemetry_mode = TelemetryMode::default_for_platform();
         let shared = Arc::new(Mutex::new(SharedEngineState::default()));
@@ -357,11 +354,8 @@ impl RpmLedGuiApp {
                 ));
             }
             Err(err) => {
-                self.save_banner = Some((
-                    format!("Errore salvataggio: {err}"),
-                    false,
-                    Instant::now(),
-                ));
+                self.save_banner =
+                    Some((format!("Errore salvataggio: {err}"), false, Instant::now()));
             }
         }
     }
@@ -415,7 +409,10 @@ impl eframe::App for RpmLedGuiApp {
                     if let Some(err) = &state.last_error {
                         egui::Frame::new()
                             .fill(egui::Color32::from_rgb(60, 24, 28))
-                            .stroke(egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(160, 55, 65)))
+                            .stroke(egui::Stroke::new(
+                                1.0_f32,
+                                egui::Color32::from_rgb(160, 55, 65),
+                            ))
                             .corner_radius(egui::CornerRadius::same(8))
                             .inner_margin(egui::Margin::symmetric(12, 8))
                             .show(ui, |ui| {
@@ -463,10 +460,7 @@ impl RpmLedGuiApp {
 
             ui.add_space(8.0);
             let (badge_text, badge_color) = if !snap.connected {
-                (
-                    "In attesa di AC...",
-                    egui::Color32::from_rgb(235, 180, 50),
-                )
+                ("In attesa di AC...", egui::Color32::from_rgb(235, 180, 50))
             } else if self.telemetry_mode == TelemetryMode::Simulated {
                 ("Simulazione", egui::Color32::from_rgb(80, 175, 255))
             } else {
@@ -488,10 +482,8 @@ impl RpmLedGuiApp {
                 });
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let save_btn = egui::Button::new(
-                    egui::RichText::new("Salva config.toml").strong(),
-                )
-                .fill(egui::Color32::from_rgb(40, 110, 225));
+                let save_btn = egui::Button::new(egui::RichText::new("Salva config.toml").strong())
+                    .fill(egui::Color32::from_rgb(40, 110, 225));
                 if ui.add(save_btn).clicked() {
                     self.save_config();
                 }
@@ -533,7 +525,12 @@ impl RpmLedGuiApp {
             } else {
                 "— RPM".to_string()
             };
-            ui.label(egui::RichText::new(rpm_text).size(26.0).strong().monospace());
+            ui.label(
+                egui::RichText::new(rpm_text)
+                    .size(26.0)
+                    .strong()
+                    .monospace(),
+            );
 
             if snap.connected {
                 ui.label(
@@ -563,10 +560,8 @@ impl RpmLedGuiApp {
                     }
                 } else {
                     ui.label(
-                        egui::RichText::new(
-                            "Avvia Assetto Corsa (o passa a Simulazione in alto)",
-                        )
-                        .color(TEXT_MUTED),
+                        egui::RichText::new("Avvia Assetto Corsa (o passa a Simulazione in alto)")
+                            .color(TEXT_MUTED),
                     );
                 }
             });
@@ -764,9 +759,11 @@ impl RpmLedGuiApp {
                                 )
                                 .changed();
                             ui.label(
-                                egui::RichText::new("(in HTTP la barra progressiva usa colore unico)")
-                                    .small()
-                                    .color(TEXT_MUTED),
+                                egui::RichText::new(
+                                    "(in HTTP la barra progressiva usa colore unico)",
+                                )
+                                .small()
+                                .color(TEXT_MUTED),
                             );
                         });
                         ui.end_row();
@@ -902,12 +899,8 @@ impl RpmLedGuiApp {
                 .changed()
                 | ui.radio_value(&mut layout, StripLayout::LeftToRight, "Barra progressiva")
                     .changed()
-                | ui.radio_value(
-                    &mut layout,
-                    StripLayout::EdgesToCenter,
-                    "Simmetrica F1/GT3",
-                )
-                .changed()
+                | ui.radio_value(&mut layout, StripLayout::EdgesToCenter, "Simmetrica F1/GT3")
+                    .changed()
             {
                 self.config.rpm.set_strip_layout(layout);
                 mapper_changed = true;
@@ -1040,10 +1033,11 @@ impl RpmLedGuiApp {
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             if ui.button("+ Aggiungi fascia").clicked() {
-                self.config
-                    .rpm
-                    .zones_mut()
-                    .push(RpmZone::new("custom", 0.80, Rgb::new(0, 180, 255)));
+                self.config.rpm.zones_mut().push(RpmZone::new(
+                    "custom",
+                    0.80,
+                    Rgb::new(0, 180, 255),
+                ));
                 mapper_changed = true;
             }
             if ui.button("Ripristina predefiniti").clicked() {
@@ -1129,7 +1123,11 @@ fn render_zone_spectrum(ui: &mut egui::Ui, mapper: &RpmMapper, live_ratio: Optio
             egui::pos2(rect.left() + i as f32 * seg_w, rect.top()),
             egui::pos2(rect.left() + (i + 1) as f32 * seg_w + 0.5, rect.bottom()),
         );
-        painter.rect_filled(seg_rect, 0.0, egui::Color32::from_rgb(col.r, col.g, col.b));
+        painter.rect_filled(
+            seg_rect,
+            0.0,
+            egui::Color32::from_rgb(col.r, col.g, col.b),
+        );
     }
 
     painter.rect_stroke(
