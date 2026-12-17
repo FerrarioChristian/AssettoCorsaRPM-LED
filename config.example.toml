@@ -1,0 +1,72 @@
+# AssettoCorsaRPM-LED configuration file
+# Car model, track, and rev limiter are detected automatically from Assetto Corsa.
+# Copy to `config.toml` (or run `ac-rpm-led --init-config`) and edit your LED IP & colors.
+
+[telemetry]
+# Polling interval in milliseconds (20 ms = 50 Hz)
+poll_interval_ms = 20
+
+[led]
+# Supported providers: "wled", "console"
+provider = "wled"
+# IP address or mDNS hostname of your ESP32 running WLED (use `--discover-wled` or the GUI to find it)
+host = "192.168.1.50"
+# "udp" (WLED UDP Realtime DRGB/DNRGB, port 21324, ultra-low latency)
+# or "http" (WLED JSON API POST /json/state, port 80)
+transport = "udp"
+# Number of LEDs in your strip (used in UDP mode)
+led_count = 60
+# Target segment index (used in HTTP mode)
+segment_id = 0
+# Brightness from 0 to 255
+brightness = 255
+# Transition time in tenths of a second for HTTP mode (0 = instant)
+transition_ds = 0
+# Seconds before WLED exits UDP realtime mode if no packets arrive (1..255)
+udp_timeout_secs = 2
+# Timeout for HTTP JSON API requests in milliseconds
+http_timeout_ms = 500
+
+[rpm]
+# Strip layout: "solid", "left_to_right" (progressive bar), or "edges_to_center" (F1/GT3 style)
+strip_layout = "solid"
+# RPM ratio where progressive bars start lighting LEDs (0.50 = 50% of max RPM)
+bar_start_ratio = 0.5
+# Set to true if your LED strip is mounted right-to-left
+reverse_strip = false
+# Set to true to smoothly interpolate colors between zones (great with WLED UDP!)
+smooth_gradient = true
+# Downward hysteresis margin (0.02 = 2.0% of max RPM) to prevent rev-limiter flickering
+hysteresis_ratio = 0.02
+
+# Percentage-based RPM zones (min_ratio = rpm / car_max_rpm).
+# Automatically adapts to every car in Assetto Corsa.
+[[rpm.zones]]
+label = "cruising"
+min_ratio = 0.0
+color = { r = 0, g = 255, b = 0 }
+
+[[rpm.zones]]
+label = "early-shift"
+min_ratio = 0.60
+color = { r = 140, g = 255, b = 0 }
+
+[[rpm.zones]]
+label = "mid-shift"
+min_ratio = 0.70
+color = { r = 200, g = 255, b = 0 }
+
+[[rpm.zones]]
+label = "late-shift"
+min_ratio = 0.77
+color = { r = 255, g = 255, b = 0 }
+
+[[rpm.zones]]
+label = "redline"
+min_ratio = 0.85
+color = { r = 255, g = 0, b = 0 }
+
+[[rpm.zones]]
+label = "limiter"
+min_ratio = 0.92
+color = { r = 0, g = 0, b = 255 }
